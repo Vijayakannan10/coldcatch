@@ -4,4 +4,5 @@ __pycache__/
 *.db
 .secret_key
 ai/freshness/dataset/
+ai/freshness/model.pt
 .git/

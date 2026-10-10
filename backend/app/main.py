@@ -1,8 +1,11 @@
+import asyncio
 import hmac
 import json
 import os
+import random
 import sys
-from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 from fastapi import (FastAPI, Depends, WebSocket, WebSocketDisconnect, UploadFile, File,
@@ -13,7 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from . import models, alerts, auth
-from .database import engine, get_db, Base
+from .database import engine, get_db, Base, SessionLocal
 
 # make the "ai" folder importable
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -21,7 +24,18 @@ sys.path.append(ROOT)
 from ai.freshness.predict import predict_freshness  # noqa: E402
 
 Base.metadata.create_all(bind=engine)
-app = FastAPI(title="Fish Quality and Cold Storage API")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    # SIMULATE=1 makes the server create its own fake sensor data (used in the cloud demo)
+    task = asyncio.create_task(simulate()) if os.getenv("SIMULATE") == "1" else None
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="Fish Quality and Cold Storage API", lifespan=lifespan)
 
 
 # ---------- live updates (WebSocket, needs a login token) ----------
@@ -122,26 +136,65 @@ def me(user: models.User = Depends(auth.get_current_user)):
 
 
 # ---------- sensor readings (sent by the sensor with a device key) ----------
-@app.post("/api/readings")
-async def add_reading(data: ReadingIn, db: Session = Depends(get_db),
-                      x_device_key: Optional[str] = Header(None)):
-    if not x_device_key or not hmac.compare_digest(x_device_key, auth.DEVICE_KEY):
-        raise HTTPException(401, "Wrong or missing device key.")
-    r = models.Reading(room=data.room, temperature=data.temperature, humidity=data.humidity)
+async def store_reading(db: Session, room: str, temperature: float, humidity: float):
+    r = models.Reading(room=room, temperature=temperature, humidity=humidity)
     db.add(r)
     db.commit()
     db.refresh(r)
     await hub.send_all({"type": "reading", "room": r.room, "temperature": r.temperature,
                         "humidity": r.humidity, "time": r.created_at.isoformat()})
-
-    for level, text in alerts.check_reading(data.room, data.temperature, data.humidity):
-        a = models.Alert(room=data.room, level=level, message=text)
+    for level, text in alerts.check_reading(room, temperature, humidity):
+        a = models.Alert(room=room, level=level, message=text)
         db.add(a)
         db.commit()
         db.refresh(a)
         await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
                             "time": a.created_at.isoformat()})
+
+
+@app.post("/api/readings")
+async def add_reading(data: ReadingIn, db: Session = Depends(get_db),
+                      x_device_key: Optional[str] = Header(None)):
+    if not x_device_key or not hmac.compare_digest(x_device_key, auth.DEVICE_KEY):
+        raise HTTPException(401, "Wrong or missing device key.")
+    await store_reading(db, data.room, data.temperature, data.humidity)
     return {"ok": True}
+
+
+# ---------- built-in fake sensors (only when SIMULATE=1) ----------
+SIM_ROOMS = {
+    "Room-1": {"base": 1.5, "cycle": 20, "spike": (15, 16, 17)},
+    "Room-2": {"base": 2.3, "cycle": 1, "spike": ()},
+    "Room-3": {"base": 3.0, "cycle": 26, "spike": (9, 10, 11)},
+}
+
+
+def prune(db: Session):
+    """Keep the database small: delete old readings and alerts."""
+    db.query(models.Reading).filter(models.Reading.created_at < datetime.utcnow() - timedelta(hours=24)).delete()
+    db.query(models.Alert).filter(models.Alert.created_at < datetime.utcnow() - timedelta(hours=48)).delete()
+    db.commit()
+
+
+async def simulate():
+    temps = {n: c["base"] for n, c in SIM_ROOMS.items()}
+    step = 0
+    while True:
+        step += 1
+        db = SessionLocal()
+        try:
+            for name, cfg in SIM_ROOMS.items():
+                spike = (step % cfg["cycle"]) in cfg["spike"]
+                target = 8.0 if spike else cfg["base"]
+                temps[name] += (target - temps[name]) * 0.5 + random.uniform(-0.2, 0.2)
+                await store_reading(db, name, round(temps[name], 2), round(random.uniform(80, 91), 1))
+            if step % 60 == 0:
+                prune(db)
+        except Exception as e:
+            print("simulator error:", e)
+        finally:
+            db.close()
+        await asyncio.sleep(5)
 
 
 @app.get("/api/readings")

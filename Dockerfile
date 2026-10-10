@@ -1,11 +1,8 @@
 FROM python:3.12-slim
 WORKDIR /app
 
-# CPU-only PyTorch (smaller, no graphics card needed on the server)
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-
 COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt psycopg2-binary
+RUN pip install --no-cache-dir -r backend/requirements.txt psycopg2-binary onnxruntime numpy
 
 COPY . .
 ENV PORT=8000
