@@ -6,9 +6,12 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 # postgresql://user:password@host:5432/dbname
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./fish.db")
 
-# Some hosts give "postgres://..." but SQLAlchemy needs "postgresql://..."
+# Hosts may give "postgres://..." or "postgresql://...".
+# We installed the psycopg2 driver, so tell SQLAlchemy to use exactly that one.
 if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
