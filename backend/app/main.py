@@ -1,0 +1,230 @@
+import hmac
+import json
+import os
+import sys
+from datetime import datetime
+from typing import List, Optional
+
+from fastapi import (FastAPI, Depends, WebSocket, WebSocketDisconnect, UploadFile, File,
+                     HTTPException, Header)
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from . import models, alerts, auth
+from .database import engine, get_db, Base
+
+# make the "ai" folder importable
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.append(ROOT)
+from ai.freshness.predict import predict_freshness  # noqa: E402
+
+Base.metadata.create_all(bind=engine)
+app = FastAPI(title="Fish Quality and Cold Storage API")
+
+
+# ---------- live updates (WebSocket, needs a login token) ----------
+class Hub:
+    def __init__(self):
+        self.clients: List[WebSocket] = []
+
+    async def connect(self, ws: WebSocket):
+        await ws.accept()
+        self.clients.append(ws)
+
+    def drop(self, ws: WebSocket):
+        if ws in self.clients:
+            self.clients.remove(ws)
+
+    async def send_all(self, message: dict):
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(json.dumps(message))
+            except Exception:
+                self.drop(ws)
+
+
+hub = Hub()
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket):
+    if not auth.decode_token(ws.query_params.get("token", "")):
+        await ws.close(code=1008)
+        return
+    await hub.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        hub.drop(ws)
+
+
+# ---------- schemas ----------
+class ReadingIn(BaseModel):
+    room: str = "Room-1"
+    temperature: float
+    humidity: float
+
+
+class BatchIn(BaseModel):
+    species: str
+    weight_kg: float
+    location: str = "Room-1"
+
+
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+# ---------- login ----------
+@app.get("/api/auth/status")
+def auth_status(db: Session = Depends(get_db)):
+    return {"has_users": db.query(models.User).count() > 0}
+
+
+@app.post("/api/auth/register")
+def register(data: Credentials, db: Session = Depends(get_db), creds=Depends(auth.bearer)):
+    """The very first account becomes the admin. After that, only an admin can add accounts."""
+    first = db.query(models.User).count() == 0
+    if not first:
+        admin = auth.get_current_user(creds, db)
+        if admin.role != "admin":
+            raise HTTPException(403, "Only an admin can add accounts.")
+    username = data.username.strip().lower()
+    if len(username) < 3:
+        raise HTTPException(400, "Username must have at least 3 letters.")
+    if len(data.password) < 6:
+        raise HTTPException(400, "Password must have at least 6 characters.")
+    if db.query(models.User).filter(models.User.username == username).first():
+        raise HTTPException(400, "This username is already taken.")
+    role = "admin" if first else "operator"
+    db.add(models.User(username=username, password_hash=auth.hash_password(data.password), role=role))
+    db.commit()
+    token = auth.create_token(username, role) if first else None
+    return {"username": username, "role": role, "token": token}
+
+
+@app.post("/api/auth/login")
+def login(data: Credentials, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.username == data.username.strip().lower()).first()
+    if not user or not auth.verify_password(data.password, user.password_hash):
+        raise HTTPException(401, "Wrong username or password.")
+    return {"token": auth.create_token(user.username, user.role), "username": user.username,
+            "role": user.role}
+
+
+@app.get("/api/auth/me")
+def me(user: models.User = Depends(auth.get_current_user)):
+    return {"username": user.username, "role": user.role}
+
+
+# ---------- sensor readings (sent by the sensor with a device key) ----------
+@app.post("/api/readings")
+async def add_reading(data: ReadingIn, db: Session = Depends(get_db),
+                      x_device_key: Optional[str] = Header(None)):
+    if not x_device_key or not hmac.compare_digest(x_device_key, auth.DEVICE_KEY):
+        raise HTTPException(401, "Wrong or missing device key.")
+    r = models.Reading(room=data.room, temperature=data.temperature, humidity=data.humidity)
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    await hub.send_all({"type": "reading", "room": r.room, "temperature": r.temperature,
+                        "humidity": r.humidity, "time": r.created_at.isoformat()})
+
+    for level, text in alerts.check_reading(data.room, data.temperature, data.humidity):
+        a = models.Alert(room=data.room, level=level, message=text)
+        db.add(a)
+        db.commit()
+        db.refresh(a)
+        await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
+                            "time": a.created_at.isoformat()})
+    return {"ok": True}
+
+
+@app.get("/api/readings")
+def list_readings(room: str = "Room-1", limit: int = 60, db: Session = Depends(get_db),
+                  _user=Depends(auth.get_current_user)):
+    rows = (db.query(models.Reading).filter(models.Reading.room == room)
+            .order_by(models.Reading.id.desc()).limit(limit).all())
+    rows.reverse()
+    return [{"temperature": r.temperature, "humidity": r.humidity,
+             "time": r.created_at.isoformat()} for r in rows]
+
+
+@app.get("/api/alerts")
+def list_alerts(limit: int = 20, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    rows = db.query(models.Alert).order_by(models.Alert.id.desc()).limit(limit).all()
+    return [{"level": a.level, "message": a.message, "time": a.created_at.isoformat()} for a in rows]
+
+
+# ---------- fish batches ----------
+def batch_dict(b: models.Batch):
+    return {"id": b.id, "batch_code": b.batch_code, "species": b.species, "weight_kg": b.weight_kg,
+            "location": b.location, "arrived_at": b.arrived_at.isoformat(),
+            "freshness_label": b.freshness_label, "freshness_confidence": b.freshness_confidence}
+
+
+@app.post("/api/batches")
+def create_batch(data: BatchIn, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    count = db.query(models.Batch).count() + 1
+    code = f"FISH-{datetime.utcnow().year}-{count:03d}"
+    b = models.Batch(batch_code=code, species=data.species, weight_kg=data.weight_kg, location=data.location)
+    db.add(b)
+    db.commit()
+    db.refresh(b)
+    return batch_dict(b)
+
+
+@app.get("/api/batches")
+def list_batches(db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    return [batch_dict(b) for b in db.query(models.Batch).order_by(models.Batch.id.desc()).all()]
+
+
+@app.get("/api/batches/{batch_id}/shelf-life")
+def shelf_life(batch_id: int, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    """PLACEHOLDER estimate (simple rule). Replace with your trained XGBoost model."""
+    b = db.get(models.Batch, batch_id)
+    if not b:
+        raise HTTPException(404, "Batch not found")
+    rows = (db.query(models.Reading).filter(models.Reading.room == b.location,
+                                            models.Reading.created_at >= b.arrived_at).all())
+    avg_temp = sum(r.temperature for r in rows) / len(rows) if rows else 2.0
+    elapsed_h = (datetime.utcnow() - b.arrived_at).total_seconds() / 3600
+    speed = 2 ** ((avg_temp - 2.0) / 5.0)  # warmer storage = faster spoilage
+    remaining = max(0.0, 144 - elapsed_h * speed)
+    return {"batch_code": b.batch_code, "average_temp": round(avg_temp, 2),
+            "remaining_hours": round(remaining, 1), "placeholder": True,
+            "note": "Rule-based placeholder. Train the XGBoost model on real data to replace this."}
+
+
+# ---------- fish image ----------
+@app.post("/api/predict/freshness")
+async def freshness(file: UploadFile = File(...), batch_id: Optional[int] = None,
+                    db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    content = await file.read()
+    try:
+        result = predict_freshness(content)
+    except Exception:
+        raise HTTPException(400, "Could not read this image. Upload a JPG or PNG photo.")
+    if batch_id:
+        b = db.get(models.Batch, batch_id)
+        if b:
+            b.freshness_label = result["label"]
+            b.freshness_confidence = result["confidence"]
+            db.commit()
+    return result
+
+
+# ---------- website ----------
+FRONTEND = os.path.join(ROOT, "frontend")
+
+
+@app.get("/")
+def home():
+    return FileResponse(os.path.join(FRONTEND, "index.html"))
+
+
+app.mount("/static", StaticFiles(directory=FRONTEND), name="static")

@@ -1,0 +1,7 @@
+venv/
+.venv/
+__pycache__/
+*.db
+.secret_key
+ai/freshness/dataset/
+.git/

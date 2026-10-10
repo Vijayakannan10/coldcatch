@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ColdCatch – Live cold storage</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#07161d;--panel:#0e2630;--p2:#12313d;--line:#1e4350;--ink:#e8f4f7;--muted:#8fb0ba;--sea:#2cc3d5;--ok:#34d399;--warn:#fbbf24;--crit:#f87171}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,#0f3a49 0,transparent 60%),var(--bg);min-height:100vh}
+h1,h2,.num{font-family:"Bricolage Grotesque",Figtree,sans-serif;margin:0}
+input,select,button{font:inherit;color:var(--ink);background:var(--p2);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+button{background:var(--sea);color:#04222a;border-color:var(--sea);font-weight:700;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #7ee4ef}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:16px 28px;border-bottom:1px solid var(--line)}
+header h1{font-size:24px}header h1 span{color:var(--sea)}
+.right{display:flex;align-items:center;gap:14px;font-size:14px;color:var(--muted)}
+.live{display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--crit)}
+.dot.on{background:var(--ok);box-shadow:0 0 0 0 #34d39988;animation:pulse 1.6s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 10px #34d39900}100%{box-shadow:0 0 0 0 #34d39900}}
+main{max-width:1180px;margin:0 auto;padding:20px 16px 60px;display:grid;gap:18px}
+.banner{padding:14px 18px;border-radius:12px;font-weight:700;border:1px solid;display:flex;gap:10px;align-items:center}
+.banner.ok{background:#0f3b30;border-color:#1f7a5c;color:var(--ok)}
+.banner.warn{background:#3d3210;border-color:#8a6d12;color:var(--warn)}
+.banner.crit{background:#431a1a;border-color:#a33c3c;color:var(--crit);animation:blink 1.2s infinite}
+.banner.off{background:#232d33;border-color:#4b5d66;color:var(--muted)}
+@keyframes blink{50%{filter:brightness(1.4)}}
+.rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.room{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;cursor:pointer;border-top:4px solid var(--ok);transition:transform .15s}
+.room:hover{transform:translateY(-2px)}.room.sel{outline:2px solid var(--sea)}
+.room.warn{border-top-color:var(--warn)}.room.crit{border-top-color:var(--crit)}.room.off{border-top-color:#4b5d66}
+.rh{display:flex;justify-content:space-between;align-items:center}
+.pill{font-size:12px;font-weight:700;padding:2px 10px;border-radius:99px;background:#0f3b30;color:var(--ok)}
+.warn .pill{background:#3d3210;color:var(--warn)}.crit .pill{background:#431a1a;color:var(--crit)}.off .pill{background:#232d33;color:var(--muted)}
+.rv{margin:8px 0 4px;display:flex;align-items:baseline;gap:6px}
+.num{font-size:46px;line-height:1}.rv small{color:var(--muted)}.rv .hh{margin-left:12px;font-size:22px}
+.spark{width:100%;height:34px;display:block}.spark polyline{fill:none;stroke:var(--sea);stroke-width:1.6;vector-effect:non-scaling-stroke}
+.ago{font-size:12px;color:var(--muted)}
+.grid2{display:grid;grid-template-columns:2fr 1fr;gap:18px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+h2{font-size:18px;margin-bottom:12px}
+#alerts{list-style:none;margin:0;padding:0;max-height:340px;overflow:auto}
+#alerts li{padding:10px 12px;border-left:4px solid var(--warn);background:#2b2a14;margin-bottom:8px;border-radius:0 8px 8px 0;font-size:14px}
+#alerts li.critical{border-color:var(--crit);background:#3a1c1f}
+#alerts small,.muted{color:var(--muted);display:block;font-size:12px}
+#toasts{position:fixed;right:16px;top:16px;display:grid;gap:8px;z-index:9;max-width:340px}
+.toast{padding:12px 14px;border-radius:10px;background:#3d3210;border:1px solid var(--warn);box-shadow:0 8px 24px #0008;font-size:14px;animation:in .3s}
+.toast.critical{background:#431a1a;border-color:var(--crit)}@keyframes in{from{transform:translateX(40px);opacity:0}}
+form.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.batches{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.batch{background:var(--p2);border:1px solid var(--line);border-radius:12px;padding:14px}
+.batch b{font-family:"Bricolage Grotesque";font-size:17px}
+.tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;color:#04222a;margin-top:6px}
+.t-Fresh{background:var(--ok)}.t-Moderately{background:var(--warn)}.t-Potentially{background:var(--crit)}.t-none{background:#33505b;color:var(--ink)}
+.bar{height:8px;background:#0a1d25;border-radius:6px;margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .6s}
+.drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--muted);cursor:pointer}
+.drop.over{border-color:var(--sea);color:var(--ink)}.drop input{display:none}
+#preview{max-height:180px;border-radius:10px;margin-top:10px}#result{margin-top:10px}
+#login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
+#card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:30px;width:100%;max-width:380px}
+#card h1{font-size:32px}#card p{color:var(--muted);margin:4px 0 18px}
+#card form{display:grid;gap:8px}#card label{font-size:14px;font-weight:600}#lmsg{color:var(--crit);min-height:22px;font-size:14px;margin-top:8px}
+@media(max-width:820px){.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="toasts"></div>
+
+<div id="login" hidden><div id="card">
+  <h1>Cold<span style="color:var(--sea)">Catch</span></h1>
+  <p id="lhelp">Log in to see your cold storage.</p>
+  <form id="lform"><label for="user">Username</label><input id="user" autocomplete="username" required>
+    <label for="pass">Password</label><input id="pass" type="password" autocomplete="current-password" required>
+    <button id="lbtn" type="submit">Log in</button></form>
+  <div id="lmsg" role="alert"></div>
+</div></div>
+
+<div id="app" hidden>
+<header>
+  <h1>Cold<span>Catch</span></h1>
+  <div class="right"><span class="live"><span class="dot" id="dot"></span><span id="st">Connecting…</span></span>
+    <span id="who"></span><button class="ghost" id="logout" type="button">Log out</button></div>
+</header>
+<main>
+  <div class="banner ok" id="banner">All rooms normal</div>
+  <div class="rooms" id="rooms"></div>
+  <div class="grid2">
+    <section><h2 id="ctitle">Room-1 history</h2><canvas id="chart" height="130"></canvas></section>
+    <section><h2>Alerts</h2><ul id="alerts"></ul><div class="muted" id="noal">No alerts yet.</div></section>
+  </div>
+  <section><h2>Fish batches</h2>
+    <form class="row" id="bform"><input id="species" placeholder="Fish species" required>
+      <input id="weight" type="number" step="0.1" min="0" placeholder="Weight (kg)" required>
+      <select id="loc"></select><button type="submit">Add batch</button></form>
+    <div class="batches" id="batches"></div>
+  </section>
+  <section><h2>Check freshness from a fish eye photo</h2>
+    <form class="row" id="iform"><select id="bsel"></select><button type="submit">Check freshness</button></form>
+    <label class="drop" id="drop"><input id="file" type="file" accept="image/*" required><span id="dtext">Drop a photo here or click to choose</span></label>
+    <img id="preview" alt="" hidden><div id="result"></div>
+  </section>
+</main>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const ROOMS=["Room-1","Room-2","Room-3"], STALE=20000;
+const R={}; ROOMS.forEach(r=>R[r]={t:[],h:[],x:[],last:0});
+let sel="Room-1", chart;
+const tm=t=>new Date(t+(t.endsWith("Z")?"":"Z")).toLocaleTimeString();
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const getT=()=>{try{return localStorage.getItem("cc_token")}catch(e){return null}};
+const setT=t=>{try{t?localStorage.setItem("cc_token",t):localStorage.removeItem("cc_token")}catch(e){}};
+async function api(p,o={}){const h=Object.assign({},o.headers||{}),t=getT();if(t)h.Authorization="Bearer "+t;
+  const r=await fetch(p,Object.assign({},o,{headers:h}));if(r.status===401){logout();throw new Error("login")}return r}
+function logout(){setT(null);location.reload()}$("logout").onclick=logout;
+
+/* ---- login ---- */
+let has=true;
+async function showLogin(){$("app").hidden=true;$("login").hidden=false;
+  try{has=(await(await fetch("/api/auth/status")).json()).has_users}catch(e){}
+  $("lhelp").textContent=has?"Log in to see your cold storage.":"Welcome. Create the first account (admin).";
+  $("lbtn").textContent=has?"Log in":"Create account"}
+$("lform").onsubmit=async e=>{e.preventDefault();$("lmsg").textContent="";
+  try{const r=await fetch(has?"/api/auth/login":"/api/auth/register",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({username:$("user").value,password:$("pass").value})});const d=await r.json();
+    if(!r.ok){$("lmsg").textContent=typeof d.detail==="string"?d.detail:"Check the username and password.";return}
+    setT(d.token);$("pass").value="";start(d.username)}catch(x){$("lmsg").textContent="Cannot reach the server."}};
+
+/* ---- rooms ---- */
+function status(id){const o=R[id],t=o.t[o.t.length-1];
+  if(!o.last||Date.now()-o.last>STALE)return"off";return t>=7?"crit":t>=4?"warn":"ok"}
+const LABEL={ok:"Normal",warn:"Warm",crit:"Too warm",off:"No signal"};
+function buildRooms(){$("rooms").innerHTML=ROOMS.map(r=>`<div class="room" id="c-${r}" data-r="${r}"><div class="rh"><b>${r}</b><span class="pill" id="p-${r}">…</span></div>
+ <div class="rv"><span class="num" id="t-${r}">–</span><small>°C</small><span class="num hh" id="h-${r}">–</span><small>% RH</small></div>
+ <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div></div>`).join("");
+  document.querySelectorAll(".room").forEach(c=>c.onclick=()=>{sel=c.dataset.r;drawChart();paint()});
+  $("loc").innerHTML=$("bsel").innerHTML="";ROOMS.forEach(r=>{const o=document.createElement("option");o.value=o.textContent=r;$("loc").append(o)})}
+function paint(){let worst="ok";const rank={ok:0,off:1,warn:2,crit:3};let bad=[];
+  ROOMS.forEach(r=>{const s=status(r),o=R[r],c=$("c-"+r);c.className="room "+s+(r===sel?" sel":"");$("p-"+r).textContent=LABEL[s];
+    $("t-"+r).textContent=o.t.length?o.t[o.t.length-1].toFixed(1):"–";$("h-"+r).textContent=o.h.length?Math.round(o.h[o.h.length-1]):"–";
+    $("a-"+r).textContent=o.last?Math.max(0,Math.round((Date.now()-o.last)/1000))+" s ago":"no data yet";
+    if(rank[s]>rank[worst])worst=s;if(s!=="ok")bad.push(r)});
+  const b=$("banner");b.className="banner "+worst;
+  b.textContent=worst==="ok"?"All rooms normal":worst==="crit"?"ALERT: too warm in "+bad.join(", "):worst==="warn"?"Warning: warm in "+bad.join(", "):"No signal from "+bad.join(", ")}
+function spark(r){const a=R[r].t.slice(-30);if(a.length<2)return;const lo=Math.min(...a),sp=Math.max(Math.max(...a)-lo,3);
+  $("s-"+r).setAttribute("points",a.map((v,i)=>(i/(a.length-1)*100).toFixed(1)+","+(26-(v-lo)/sp*24).toFixed(1)).join(" "))}
+function push(r,t,h,time){const o=R[r];if(!o)return;o.t.push(t);o.h.push(h);o.x.push(tm(time));o.last=Date.now();
+  if(o.t.length>60){o.t.shift();o.h.shift();o.x.shift()}spark(r);if(r===sel)drawChart();paint()}
+function drawChart(){const o=R[sel];$("ctitle").textContent=sel+" history";
+  if(!chart){chart=new Chart($("chart"),{type:"line",data:{labels:[],datasets:[
+   {label:"Temperature °C",data:[],borderColor:"#2cc3d5",backgroundColor:"#2cc3d522",fill:true,tension:.35,pointRadius:0,yAxisID:"y"},
+   {label:"Humidity %",data:[],borderColor:"#8fb0ba",borderDash:[5,4],tension:.35,pointRadius:0,yAxisID:"y1"}]},
+   options:{animation:false,plugins:{legend:{labels:{color:"#8fb0ba"}}},scales:{
+    x:{ticks:{color:"#8fb0ba",maxTicksLimit:6},grid:{color:"#1e435055"}},y:{ticks:{color:"#8fb0ba"},grid:{color:"#1e435055"}},
+    y1:{position:"right",ticks:{color:"#8fb0ba"},grid:{drawOnChartArea:false}}}}})}
+  chart.data.labels=[...o.x];chart.data.datasets[0].data=[...o.t];chart.data.datasets[1].data=[...o.h];chart.update()}
+
+/* ---- alerts ---- */
+function alertRow(a,fresh){$("noal").hidden=true;const li=document.createElement("li");li.className=a.level;
+  const m=document.createElement("span");m.textContent=a.message;const s=document.createElement("small");s.textContent=tm(a.time);
+  li.append(m,s);$("alerts").prepend(li);
+  if(fresh){const d=document.createElement("div");d.className="toast "+a.level;d.textContent=a.message;$("toasts").append(d);setTimeout(()=>d.remove(),6000)}}
+
+/* ---- live connection ---- */
+function connect(){const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?token="+encodeURIComponent(getT()||""));
+  ws.onopen=()=>{$("dot").className="dot on";$("st").textContent="Live"};
+  ws.onclose=()=>{$("dot").className="dot";if(!getT())return;$("st").textContent="Reconnecting…";setTimeout(connect,2000)};
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==="reading")push(m.room,m.temperature,m.humidity,m.time);if(m.type==="alert")alertRow(m,true)}}
+
+/* ---- batches ---- */
+async function loadBatches(){const list=await(await api("/api/batches")).json();const g=$("batches");g.innerHTML="";
+  if(!list.length)g.innerHTML='<div class="muted">No batches yet. Add your first batch above.</div>';
+  $("bsel").innerHTML='<option value="">No batch (just check)</option>';
+  list.forEach(b=>{const l=b.freshness_label,c=document.createElement("div");c.className="batch";
+    c.innerHTML=`<b>${esc(b.batch_code)}</b><div>${esc(b.species)} · ${esc(b.weight_kg)} kg · ${esc(b.location)}</div>
+     <span class="tag ${l?"t-"+esc(l.split(" ")[0]):"t-none"}">${l?esc(l):"Not checked"}</span>
+     <div class="muted" id="L${b.id}">Shelf life: calculating…</div><div class="bar"><i id="B${b.id}"></i></div>`;g.append(c);
+    const o=document.createElement("option");o.value=b.id;o.textContent=b.batch_code+" – "+b.species;$("bsel").append(o)});
+  lives(list)}
+async function lives(list){for(const b of list){try{const r=await(await api(`/api/batches/${b.id}/shelf-life`)).json(),h=r.remaining_hours,
+    el=$("B"+b.id);if(!el)continue;$("L"+b.id).textContent=`~${h} h of shelf life left (estimate)`;
+    el.style.width=Math.min(100,h/144*100)+"%";el.style.background=h<24?"var(--crit)":h<72?"var(--warn)":"var(--ok)"}catch(e){}}}
+$("bform").onsubmit=async e=>{e.preventDefault();await api("/api/batches",{method:"POST",headers:{"Content-Type":"application/json"},
+  body:JSON.stringify({species:$("species").value,weight_kg:parseFloat($("weight").value),location:$("loc").value})});e.target.reset();loadBatches()};
+
+/* ---- photo check ---- */
+const dz=$("drop");
+["dragover","dragenter"].forEach(n=>dz.addEventListener(n,e=>{e.preventDefault();dz.classList.add("over")}));
+["dragleave","drop"].forEach(n=>dz.addEventListener(n,()=>dz.classList.remove("over")));
+dz.addEventListener("drop",e=>{e.preventDefault();$("file").files=e.dataTransfer.files;show()});
+$("file").onchange=show;
+function show(){const f=$("file").files[0];if(!f)return;$("dtext").textContent=f.name;$("preview").src=URL.createObjectURL(f);$("preview").hidden=false}
+$("iform").onsubmit=async e=>{e.preventDefault();const f=$("file").files[0];if(!f){$("result").textContent="Choose a photo first.";return}
+  $("result").textContent="Checking…";const fd=new FormData();fd.append("file",f);
+  const res=await api("/api/predict/freshness"+($("bsel").value?"?batch_id="+$("bsel").value:""),{method:"POST",body:fd});
+  if(!res.ok){$("result").textContent=(await res.json()).detail;return}
+  const r=await res.json();$("result").innerHTML=`<span class="tag t-${esc(r.label.split(" ")[0])}">${esc(r.label)}</span> confidence ${(r.confidence*100).toFixed(0)}%
+   <div class="muted">${r.demo?esc(r.note):"Visual screening only. Not a food safety certificate."}</div>`;loadBatches()};
+
+/* ---- start ---- */
+async function start(name){$("login").hidden=true;$("app").hidden=false;$("who").textContent="Logged in as "+name;buildRooms();
+  for(const r of ROOMS){const rows=await(await api("/api/readings?room="+r+"&limit=60")).json();rows.forEach(x=>push(r,x.temperature,x.humidity,x.time));
+    if(rows.length)R[r].last=new Date(rows[rows.length-1].time+"Z").getTime()}
+  (await(await api("/api/alerts")).json()).reverse().forEach(a=>alertRow(a,false));
+  drawChart();paint();loadBatches();connect();setInterval(paint,2000);setInterval(()=>loadBatches(),60000)}
+(async()=>{if(!getT())return showLogin();try{start((await(await api("/api/auth/me")).json()).username)}catch(e){}})();
+</script>
+</body>
+</html>
