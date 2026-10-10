@@ -58,6 +58,9 @@ form.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .t-Fresh{background:var(--ok)}.t-Moderately{background:var(--warn)}.t-Potentially{background:var(--crit)}.t-none{background:#33505b;color:var(--ink)}
 .bar{height:8px;background:#0a1d25;border-radius:6px;margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .6s}
 .drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--muted);cursor:pointer}
+.batch img{width:100%;max-height:150px;object-fit:cover;border-radius:8px;margin-top:8px}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.acts button{padding:5px 10px;font-size:12px}
+button.danger{color:var(--crit);border-color:var(--crit)}#fbar{margin-bottom:10px;display:flex;gap:10px;align-items:center}
 .drop.over{border-color:var(--sea);color:var(--ink)}.drop input{display:none}
 #preview{max-height:180px;border-radius:10px;margin-top:10px}#result{margin-top:10px}
 #login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
@@ -96,10 +99,11 @@ form.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
     <form class="row" id="bform"><input id="species" placeholder="Fish species" required>
       <input id="weight" type="number" step="0.1" min="0" placeholder="Weight (kg)" required>
       <select id="loc"></select><button type="submit">Add batch</button></form>
+    <div class="muted" id="fbar"></div>
     <div class="batches" id="batches"></div>
   </section>
   <section><h2>Check freshness from a fish eye photo</h2>
-    <form class="row" id="iform"><select id="bsel"></select><button type="submit">Check freshness</button></form>
+    <form class="row" id="iform"><select id="bsel"></select><button type="submit">Check freshness</button><button type="button" class="ghost" id="clr">Clear photo</button></form>
     <label class="drop" id="drop"><input id="file" type="file" accept="image/*" required><span id="dtext">Drop a photo here or click to choose</span></label>
     <img id="preview" alt="" hidden><div id="result"></div>
   </section>
@@ -138,7 +142,7 @@ const LABEL={ok:"Normal",warn:"Warm",crit:"Too warm",off:"No signal"};
 function buildRooms(){$("rooms").innerHTML=ROOMS.map(r=>`<div class="room" id="c-${r}" data-r="${r}"><div class="rh"><b>${r}</b><span class="pill" id="p-${r}">…</span></div>
  <div class="rv"><span class="num" id="t-${r}">–</span><small>°C</small><span class="num hh" id="h-${r}">–</span><small>% RH</small></div>
  <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div></div>`).join("");
-  document.querySelectorAll(".room").forEach(c=>c.onclick=()=>{sel=c.dataset.r;drawChart();paint()});
+  document.querySelectorAll(".room").forEach(c=>c.onclick=()=>{sel=c.dataset.r;roomFilter=sel;drawChart();paint();loadBatches()});
   $("loc").innerHTML=$("bsel").innerHTML="";ROOMS.forEach(r=>{const o=document.createElement("option");o.value=o.textContent=r;$("loc").append(o)})}
 function paint(){let worst="ok";const rank={ok:0,off:1,warn:2,crit:3};let bad=[];
   ROOMS.forEach(r=>{const s=status(r),o=R[r],c=$("c-"+r);c.className="room "+s+(r===sel?" sel":"");$("p-"+r).textContent=LABEL[s];
@@ -173,15 +177,34 @@ function connect(){const ws=new WebSocket((location.protocol==="https:"?"wss://"
   ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==="reading")push(m.room,m.temperature,m.humidity,m.time);if(m.type==="alert")alertRow(m,true)}}
 
 /* ---- batches ---- */
-async function loadBatches(){const list=await(await api("/api/batches")).json();const g=$("batches");g.innerHTML="";
-  if(!list.length)g.innerHTML='<div class="muted">No batches yet. Add your first batch above.</div>';
+let roomFilter=null;
+async function loadBatches(){const all=await(await api("/api/batches")).json();
+  const list=roomFilter?all.filter(b=>b.location===roomFilter):all;const g=$("batches");g.innerHTML="";
+  $("fbar").innerHTML=roomFilter?"Showing batches in <b>"+esc(roomFilter)+"</b>":"Showing all batches";
+  if(roomFilter){const x=document.createElement("button");x.className="ghost";x.textContent="Show all";
+    x.onclick=()=>{roomFilter=null;loadBatches()};$("fbar").append(x)}
+  if(!list.length)g.innerHTML='<div class="muted">No batches here yet.</div>';
   $("bsel").innerHTML='<option value="">No batch (just check)</option>';
+  all.forEach(b=>{const o=document.createElement("option");o.value=b.id;o.textContent=b.batch_code+" – "+b.species;$("bsel").append(o)});
   list.forEach(b=>{const l=b.freshness_label,c=document.createElement("div");c.className="batch";
     c.innerHTML=`<b>${esc(b.batch_code)}</b><div>${esc(b.species)} · ${esc(b.weight_kg)} kg · ${esc(b.location)}</div>
      <span class="tag ${l?"t-"+esc(l.split(" ")[0]):"t-none"}">${l?esc(l):"Not checked"}</span>
-     <div class="muted" id="L${b.id}">Shelf life: calculating…</div><div class="bar"><i id="B${b.id}"></i></div>`;g.append(c);
-    const o=document.createElement("option");o.value=b.id;o.textContent=b.batch_code+" – "+b.species;$("bsel").append(o)});
+     ${b.photo?`<img src="${b.photo}" alt="Fish eye photo of ${esc(b.batch_code)}">`:""}
+     <div class="muted" id="L${b.id}">Shelf life: calculating…</div><div class="bar"><i id="B${b.id}"></i></div><div class="acts"></div>`;
+    const a=c.querySelector(".acts");
+    const mk=(t,cls,fn)=>{const x=document.createElement("button");x.textContent=t;x.className=cls;x.onclick=fn;a.append(x)};
+    mk(b.photo?"Replace photo":"Add photo","ghost",()=>pickFor(b));
+    if(b.photo)mk("Delete photo","ghost danger",()=>removeItem(b,true));
+    mk("Delete batch","ghost danger",()=>removeItem(b,false));
+    g.append(c)});
   lives(list)}
+function pickFor(b){$("bsel").value=b.id;$("result").textContent="Choose a new photo for "+b.batch_code+", then press Check freshness.";
+  $("iform").scrollIntoView({behavior:"smooth"})}
+async function removeItem(b,photoOnly){
+  if(!confirm(photoOnly?"Delete the photo of "+b.batch_code+"?":"Delete batch "+b.batch_code+" completely?"))return;
+  await api("/api/batches/"+b.id+(photoOnly?"/photo":""),{method:"DELETE"});loadBatches()}
+$("clr").onclick=()=>{$("file").value="";$("preview").hidden=true;$("preview").removeAttribute("src");
+  $("dtext").textContent="Drop a photo here or click to choose";$("result").textContent=""};
 async function lives(list){for(const b of list){try{const r=await(await api(`/api/batches/${b.id}/shelf-life`)).json(),h=r.remaining_hours,
     el=$("B"+b.id);if(!el)continue;$("L"+b.id).textContent=`~${h} h of shelf life left (estimate)`;
     el.style.width=Math.min(100,h/144*100)+"%";el.style.background=h<24?"var(--crit)":h<72?"var(--warn)":"var(--ok)"}catch(e){}}}

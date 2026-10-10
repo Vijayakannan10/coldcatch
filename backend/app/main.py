@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import hmac
+import io
 import json
 import os
 import random
@@ -12,7 +14,9 @@ from fastapi import (FastAPI, Depends, WebSocket, WebSocketDisconnect, UploadFil
                      HTTPException, Header)
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from . import models, alerts, auth
@@ -214,17 +218,29 @@ def list_alerts(limit: int = 20, db: Session = Depends(get_db), _user=Depends(au
 
 
 # ---------- fish batches ----------
-def batch_dict(b: models.Batch):
+def batch_dict(b: models.Batch, photo: Optional[str] = None):
     return {"id": b.id, "batch_code": b.batch_code, "species": b.species, "weight_kg": b.weight_kg,
             "location": b.location, "arrived_at": b.arrived_at.isoformat(),
-            "freshness_label": b.freshness_label, "freshness_confidence": b.freshness_confidence}
+            "freshness_label": b.freshness_label, "freshness_confidence": b.freshness_confidence,
+            "photo": ("data:image/jpeg;base64," + photo) if photo else None}
+
+
+def make_thumb(content: bytes) -> str:
+    im = Image.open(io.BytesIO(content)).convert("RGB")
+    im.thumbnail((320, 320))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=70)
+    return base64.b64encode(buf.getvalue()).decode()
 
 
 @app.post("/api/batches")
 def create_batch(data: BatchIn, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
-    count = db.query(models.Batch).count() + 1
-    code = f"FISH-{datetime.utcnow().year}-{count:03d}"
-    b = models.Batch(batch_code=code, species=data.species, weight_kg=data.weight_kg, location=data.location)
+    year = datetime.utcnow().year
+    n = (db.query(func.max(models.Batch.id)).scalar() or 0) + 1
+    while db.query(models.Batch).filter(models.Batch.batch_code == f"FISH-{year}-{n:03d}").first():
+        n += 1
+    b = models.Batch(batch_code=f"FISH-{year}-{n:03d}", species=data.species, weight_kg=data.weight_kg,
+                     location=data.location)
     db.add(b)
     db.commit()
     db.refresh(b)
@@ -233,7 +249,32 @@ def create_batch(data: BatchIn, db: Session = Depends(get_db), _user=Depends(aut
 
 @app.get("/api/batches")
 def list_batches(db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
-    return [batch_dict(b) for b in db.query(models.Batch).order_by(models.Batch.id.desc()).all()]
+    photos = {p.batch_id: p.data for p in db.query(models.BatchPhoto).all()}
+    return [batch_dict(b, photos.get(b.id))
+            for b in db.query(models.Batch).order_by(models.Batch.id.desc()).all()]
+
+
+@app.delete("/api/batches/{batch_id}/photo")
+def delete_photo(batch_id: int, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    b = db.get(models.Batch, batch_id)
+    if not b:
+        raise HTTPException(404, "Batch not found")
+    db.query(models.BatchPhoto).filter(models.BatchPhoto.batch_id == batch_id).delete()
+    b.freshness_label = None
+    b.freshness_confidence = None
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/batches/{batch_id}")
+def delete_batch(batch_id: int, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    b = db.get(models.Batch, batch_id)
+    if not b:
+        raise HTTPException(404, "Batch not found")
+    db.query(models.BatchPhoto).filter(models.BatchPhoto.batch_id == batch_id).delete()
+    db.delete(b)
+    db.commit()
+    return {"ok": True}
 
 
 @app.get("/api/batches/{batch_id}/shelf-life")
@@ -267,6 +308,12 @@ async def freshness(file: UploadFile = File(...), batch_id: Optional[int] = None
         if b:
             b.freshness_label = result["label"]
             b.freshness_confidence = result["confidence"]
+            thumb = make_thumb(content)
+            photo = db.query(models.BatchPhoto).filter(models.BatchPhoto.batch_id == batch_id).first()
+            if photo:
+                photo.data = thumb          # a new photo replaces the old one
+            else:
+                db.add(models.BatchPhoto(batch_id=batch_id, data=thumb))
             db.commit()
     return result
 

@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Float, DateTime
+from sqlalchemy import Column, Integer, String, Float, DateTime, Text
 from .database import Base
 
 
@@ -40,3 +40,11 @@ class Alert(Base):
     level = Column(String)  # warning / critical
     message = Column(String)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class BatchPhoto(Base):
+    """Small JPEG copy (max 320 px) of the photo checked for a batch, stored as base64 text."""
+    __tablename__ = "batch_photos"
+    id = Column(Integer, primary_key=True)
+    batch_id = Column(Integer, unique=True, index=True)
+    data = Column(Text)
