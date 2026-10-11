@@ -80,6 +80,11 @@ button.danger{color:var(--crit);border-color:var(--crit)}#fbar{margin-bottom:10p
 .qr{width:150px;height:150px;background:#fff;padding:6px;border-radius:8px}.lim{display:grid;gap:4px;font-size:13px;color:var(--muted)}.lim input{width:150px}
 .urow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
 .mbox ul{padding-left:18px;margin:6px 0;font-size:13px}
+.page{display:grid;gap:18px}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 28px;border-bottom:1px solid var(--line);background:#0a1f28}
+nav button{background:transparent;color:var(--muted);border:1px solid transparent;border-radius:99px;padding:7px 16px;font-weight:600}
+nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(--ink);border-color:var(--sea)}
+@media(max-width:820px){nav{flex-wrap:nowrap;overflow-x:auto;padding:10px 12px}nav button{white-space:nowrap}}
 @media(max-width:820px){.grid2{grid-template-columns:1fr}}
 </style>
 </head>
@@ -102,13 +107,24 @@ button.danger{color:var(--crit);border-color:var(--crit)}#fbar{margin-bottom:10p
   <div class="right"><span class="live"><span class="dot" id="dot"></span><span id="st">Connecting…</span></span>
     <span id="who"></span><button class="ghost" id="logout" type="button">Log out</button></div>
 </header>
+<nav id="nav">
+  <button type="button" data-pg="dashboard">Dashboard</button>
+  <button type="button" data-pg="batches">Fish batches</button>
+  <button type="button" data-pg="photo">Photo check</button>
+  <button type="button" data-pg="reports">Reports</button>
+  <button type="button" data-pg="limits">Alert limits</button>
+  <button type="button" data-pg="accounts" id="navacc" hidden>Accounts</button>
+</nav>
 <main>
+  <div class="page" id="pg-dashboard">
   <div class="banner ok" id="banner">All rooms normal</div>
   <div class="rooms" id="rooms"></div>
   <div class="grid2">
     <section><h2 id="ctitle">Room-1 history</h2><canvas id="chart" height="130"></canvas></section>
     <section><h2>Alerts</h2><ul id="alerts"></ul><div class="muted" id="noal">No alerts yet.</div></section>
   </div>
+  </div>
+  <div class="page" id="pg-batches" hidden>
   <section><h2>Fish batches</h2>
     <form class="row" id="bform"><input id="species" placeholder="Fish species" required>
       <input id="weight" type="number" step="0.1" min="0" placeholder="Weight (kg)" required>
@@ -116,22 +132,31 @@ button.danger{color:var(--crit);border-color:var(--crit)}#fbar{margin-bottom:10p
     <div class="muted" id="fbar"></div>
     <div class="batches" id="batches"></div>
   </section>
+  </div>
+  <div class="page" id="pg-photo" hidden>
   <section><h2>Check freshness from a fish eye photo</h2>
     <form class="row" id="iform"><select id="bsel"></select><button type="submit">Check freshness</button><button type="button" class="ghost" id="clr">Clear photo</button></form>
     <label class="drop" id="drop"><input id="file" type="file" accept="image/*" required><span id="dtext">Drop a photo here or click to choose</span></label>
     <img id="preview" alt="" hidden><div id="result"></div>
   </section>
+  </div>
+  <div class="page" id="pg-reports" hidden>
   <section><h2>Reports</h2><div class="muted">Download your data as CSV files. They open in Excel.</div>
     <div class="acts"><button class="dl" data-kind="readings">Readings</button><button class="dl" data-kind="alerts">Alerts</button><button class="dl" data-kind="batches">Batches</button></div></section>
+  </div>
+  <div class="page" id="pg-limits" hidden>
   <section><h2>Alert limits</h2><form class="row" id="lform2">
     <label class="lim">Warning temp (°C)<input id="lim_warn_temp" type="number" step="0.1" required></label>
     <label class="lim">Critical temp (°C)<input id="lim_crit_temp" type="number" step="0.1" required></label>
     <label class="lim">Highest humidity (%)<input id="lim_max_hum" type="number" step="1" required></label>
     <label class="lim">Lowest humidity (%)<input id="lim_min_hum" type="number" step="1" required></label>
     <button type="submit" id="lsave">Save limits</button></form><div class="muted" id="lmsg2">Only an admin can change these numbers.</div></section>
+  </div>
+  <div class="page" id="pg-accounts" hidden>
   <section id="adminbox" hidden><h2>Accounts</h2>
     <form class="row" id="uform"><input id="nu" placeholder="New username" required><input id="np" type="password" placeholder="Password (6+ characters)" required><button type="submit">Create account</button></form>
     <div class="muted" id="umsg"></div><div id="ulist"></div></section>
+  </div>
 </main>
 <footer class="foot">Final-year project · Kalasalingam Academy of Research and Education</footer>
 </div>
@@ -226,7 +251,7 @@ async function loadBatches(){const all=await(await api("/api/batches")).json();
     mk("Delete batch","ghost danger",()=>removeItem(b,false));
     g.append(c)});
   lives(list)}
-function pickFor(b){$("bsel").value=b.id;$("result").textContent="Choose a new photo for "+b.batch_code+", then press Check freshness.";
+function pickFor(b){go("photo");$("bsel").value=b.id;$("result").textContent="Choose a new photo for "+b.batch_code+", then press Check freshness.";
   $("iform").scrollIntoView({behavior:"smooth"})}
 async function removeItem(b,photoOnly){
   if(!confirm(photoOnly?"Delete the photo of "+b.batch_code+"?":"Delete batch "+b.batch_code+" completely?"))return;
@@ -289,6 +314,16 @@ async function openBatch(id){const res=await api("/api/batches/"+id+"/history");
 function closeModal(){$("modal").hidden=true;if(location.search)history.replaceState(null,"",location.pathname)}
 $("mclose").onclick=closeModal;$("modal").onclick=e=>{if(e.target.id==="modal")closeModal()};
 
+/* ---- pages ---- */
+const PAGES=["dashboard","batches","photo","reports","limits","accounts"];
+function go(p){if(!PAGES.includes(p)||(p==="accounts"&&!isAdmin))p="dashboard";
+  PAGES.forEach(x=>$("pg-"+x).hidden=x!==p);
+  document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.pg===p));
+  if(location.hash!=="#"+p)history.replaceState(null,"",location.pathname+location.search+"#"+p);
+  if(p==="dashboard"&&chart)chart.resize();window.scrollTo(0,0)}
+document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>go(b.dataset.pg));
+window.addEventListener("hashchange",()=>{if(!$("app").hidden)go(location.hash.slice(1))});
+
 /* ---- start ---- */
 async function start(name,role){$("login").hidden=true;$("app").hidden=false;$("who").textContent="Logged in as "+name+(role==="admin"?" (admin)":"");meName=name;isAdmin=role==="admin";buildRooms();await loadLimits();
   for(const r of ROOMS){const rows=await(await api("/api/readings?room="+r+"&limit=60")).json();rows.forEach(x=>push(r,x.temperature,x.humidity,x.time));
@@ -296,7 +331,8 @@ async function start(name,role){$("login").hidden=true;$("app").hidden=false;$("
   (await(await api("/api/alerts")).json()).reverse().forEach(a=>alertRow(a,false));
   drawChart();paint();loadBatches();connect();setInterval(paint,2000);setInterval(()=>loadBatches(),60000);
   ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
-  const qb=new URLSearchParams(location.search).get("batch");if(qb)openBatch(qb)}
+  $("navacc").hidden=!isAdmin;go(location.hash.slice(1)||"dashboard");
+  const qb=new URLSearchParams(location.search).get("batch");if(qb){go("batches");openBatch(qb)}}
 (async()=>{if(!getT())return showLogin();try{const m=await(await api("/api/auth/me")).json();start(m.username,m.role)}catch(e){}})();
 </script>
 </body>
