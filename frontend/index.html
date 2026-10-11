@@ -196,13 +196,15 @@ function buildRooms(){$("rooms").innerHTML=ROOMS.map(r=>`<div class="room" id="c
  <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div></div>`).join("");
   document.querySelectorAll(".room").forEach(c=>c.onclick=()=>{sel=c.dataset.r;roomFilter=sel;drawChart();paint();loadBatches()});
   $("loc").innerHTML=$("bsel").innerHTML="";ROOMS.forEach(r=>{const o=document.createElement("option");o.value=o.textContent=r;$("loc").append(o)})}
-function paint(){let worst="ok";const rank={ok:0,off:1,warn:2,crit:3};let bad=[];
+function agoText(ms){const sec=Math.max(0,Math.round(ms/1000));return sec<120?sec+" s ago":Math.round(sec/60)+" min ago"}
+function paint(){let worst="ok";const rank={ok:0,off:1,warn:2,crit:3},g={crit:[],warn:[],off:[]};
   ROOMS.forEach(r=>{const s=status(r),o=R[r],c=$("c-"+r);c.className="room "+s+(r===sel?" sel":"");$("p-"+r).textContent=LABEL[s];
     $("t-"+r).textContent=o.t.length?o.t[o.t.length-1].toFixed(1):"–";$("h-"+r).textContent=o.h.length?Math.round(o.h[o.h.length-1]):"–";
-    $("a-"+r).textContent=o.last?Math.max(0,Math.round((Date.now()-o.last)/1000))+" s ago":"no data yet";
-    if(rank[s]>rank[worst])worst=s;if(s!=="ok")bad.push(r)});
-  const b=$("banner");b.className="banner "+worst;
-  b.textContent=worst==="ok"?"All rooms normal":worst==="crit"?"ALERT: too warm in "+bad.join(", "):worst==="warn"?"Warning: warm in "+bad.join(", "):"No signal from "+bad.join(", ")}
+    $("a-"+r).textContent=o.last?"Last reading "+agoText(Date.now()-o.last):"no data yet";
+    if(rank[s]>rank[worst])worst=s;if(s!=="ok")g[s].push(r)});
+  const parts=[];if(g.crit.length)parts.push("ALERT: too warm in "+g.crit.join(", "));
+  if(g.warn.length)parts.push("Warning: warm in "+g.warn.join(", "));if(g.off.length)parts.push("No signal from "+g.off.join(", "));
+  const b=$("banner");b.className="banner "+worst;b.textContent=parts.length?parts.join(" · "):"All rooms normal"}
 function spark(r){const a=R[r].t.slice(-30);if(a.length<2)return;const lo=Math.min(...a),sp=Math.max(Math.max(...a)-lo,3);
   $("s-"+r).setAttribute("points",a.map((v,i)=>(i/(a.length-1)*100).toFixed(1)+","+(26-(v-lo)/sp*24).toFixed(1)).join(" "))}
 function push(r,t,h,time){const o=R[r];if(!o)return;o.t.push(t);o.h.push(h);o.x.push(tm(time));o.last=Date.now();
@@ -271,12 +273,25 @@ const dz=$("drop");
 dz.addEventListener("drop",e=>{e.preventDefault();$("file").files=e.dataTransfer.files;show()});
 $("file").onchange=show;
 function show(){const f=$("file").files[0];if(!f)return;$("dtext").textContent=f.name;$("preview").src=URL.createObjectURL(f);$("preview").hidden=false}
+function saveOption(f){
+  if($("bsel").value)return;
+  const opts=[...$("bsel").options].filter(o=>o.value);const box=$("result");
+  const lab=document.createElement("div");lab.className="muted";
+  if(!opts.length){lab.textContent="This photo was not saved. Add a batch first, then check the photo again with that batch chosen.";box.append(lab);return}
+  lab.textContent="This photo is not saved yet. Choose a batch to keep it:";
+  const row=document.createElement("div");row.className="acts";const sel=document.createElement("select");
+  opts.forEach(o=>sel.append(o.cloneNode(true)));
+  const btn=document.createElement("button");btn.type="button";btn.textContent="Save photo to this batch";
+  btn.onclick=async()=>{btn.disabled=true;const fd=new FormData();fd.append("file",f);
+    const r=await api("/api/predict/freshness?batch_id="+sel.value,{method:"POST",body:fd});
+    box.textContent=r.ok?"Saved. Open Fish batches to see the photo on the batch card.":"Could not save the photo.";loadBatches()};
+  row.append(sel,btn);box.append(lab,row)}
 $("iform").onsubmit=async e=>{e.preventDefault();const f=$("file").files[0];if(!f){$("result").textContent="Choose a photo first.";return}
   $("result").textContent="Checking…";const fd=new FormData();fd.append("file",f);
   const res=await api("/api/predict/freshness"+($("bsel").value?"?batch_id="+$("bsel").value:""),{method:"POST",body:fd});
   if(!res.ok){$("result").textContent=(await res.json()).detail;return}
   const r=await res.json();$("result").innerHTML=`<span class="tag t-${esc(r.label.split(" ")[0])}">${esc(r.label)}</span> confidence ${(r.confidence*100).toFixed(0)}%
-   <div class="muted">${r.demo?esc(r.note):"Visual screening only. Not a food safety certificate."}</div>`;loadBatches()};
+   <div class="muted">${r.demo?esc(r.note):"Visual screening only. Not a food safety certificate."}</div>`;saveOption(f);loadBatches()};
 
 /* ---- settings, reports, accounts, QR and history ---- */
 async function loadLimits(){try{limits=await(await api("/api/settings")).json()}catch(e){}

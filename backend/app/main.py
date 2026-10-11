@@ -187,19 +187,27 @@ async def simulate():
     step = 0
     while True:
         step += 1
-        db = SessionLocal()
-        try:
-            for name, cfg in SIM_ROOMS.items():
+        for name, cfg in SIM_ROOMS.items():
+            db = SessionLocal()
+            try:
                 spike = (step % cfg["cycle"]) in cfg["spike"]
                 target = 8.0 if spike else cfg["base"]
                 temps[name] += (target - temps[name]) * 0.5 + random.uniform(-0.2, 0.2)
                 await store_reading(db, name, round(temps[name], 2), round(random.uniform(80, 91), 1))
-            if step % 60 == 0:
+            except Exception as e:      # one room failing must not stop the other rooms
+                db.rollback()
+                print("simulator error in", name, ":", repr(e))
+            finally:
+                db.close()
+        if step % 60 == 0:
+            db = SessionLocal()
+            try:
                 prune(db)
-        except Exception as e:
-            print("simulator error:", e)
-        finally:
-            db.close()
+            except Exception as e:
+                db.rollback()
+                print("prune error:", repr(e))
+            finally:
+                db.close()
         await asyncio.sleep(5)
 
 
