@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import csv
 import hmac
 import io
 import json
@@ -12,8 +13,9 @@ from typing import List, Optional
 
 from fastapi import (FastAPI, Depends, WebSocket, WebSocketDisconnect, UploadFile, File,
                      HTTPException, Header)
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+import qrcode
 from PIL import Image
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -147,7 +149,7 @@ async def store_reading(db: Session, room: str, temperature: float, humidity: fl
     db.refresh(r)
     await hub.send_all({"type": "reading", "room": r.room, "temperature": r.temperature,
                         "humidity": r.humidity, "time": r.created_at.isoformat()})
-    for level, text in alerts.check_reading(room, temperature, humidity):
+    for level, text in alerts.check_reading(room, temperature, humidity, get_limits(db)):
         a = models.Alert(room=room, level=level, message=text)
         db.add(a)
         db.commit()
@@ -316,6 +318,120 @@ async def freshness(file: UploadFile = File(...), batch_id: Optional[int] = None
                 db.add(models.BatchPhoto(batch_id=batch_id, data=thumb))
             db.commit()
     return result
+
+
+# ---------- settings, QR, history, reports, accounts ----------
+def require_admin(user: models.User = Depends(auth.get_current_user)):
+    if user.role != "admin":
+        raise HTTPException(403, "Only an admin can do this.")
+    return user
+
+
+def get_limits(db: Session) -> dict:
+    limits = dict(alerts.DEFAULTS)
+    for row in db.query(models.Setting).all():
+        if row.key in limits:
+            limits[row.key] = row.value
+    return limits
+
+
+class LimitsIn(BaseModel):
+    warn_temp: float
+    crit_temp: float
+    max_hum: float
+    min_hum: float
+
+
+@app.get("/api/settings")
+def read_settings(db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    return get_limits(db)
+
+
+@app.put("/api/settings")
+def save_settings(data: LimitsIn, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    if data.warn_temp >= data.crit_temp:
+        raise HTTPException(400, "The warning temperature must be lower than the critical temperature.")
+    if data.min_hum >= data.max_hum:
+        raise HTTPException(400, "The lowest humidity must be lower than the highest humidity.")
+    for key, value in data.dict().items():
+        row = db.get(models.Setting, key)
+        if row:
+            row.value = value
+        else:
+            db.add(models.Setting(key=key, value=value))
+    db.commit()
+    return get_limits(db)
+
+
+@app.get("/api/qr")
+def qr_png(data: str, _user=Depends(auth.get_current_user)):
+    if len(data) > 300:
+        raise HTTPException(400, "Text is too long for a QR code.")
+    buf = io.BytesIO()
+    qrcode.make(data).save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png")
+
+
+@app.get("/api/batches/{batch_id}/history")
+def batch_history(batch_id: int, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    b = db.get(models.Batch, batch_id)
+    if not b:
+        raise HTTPException(404, "Batch not found")
+    photo = db.query(models.BatchPhoto).filter(models.BatchPhoto.batch_id == batch_id).first()
+    rows = (db.query(models.Reading).filter(models.Reading.room == b.location,
+                                            models.Reading.created_at >= b.arrived_at)
+            .order_by(models.Reading.id).all())
+    temps = [r.temperature for r in rows]
+    alert_q = db.query(models.Alert).filter(models.Alert.room == b.location,
+                                            models.Alert.created_at >= b.arrived_at)
+    recent = alert_q.order_by(models.Alert.id.desc()).limit(8).all()
+    return {"batch": batch_dict(b, photo.data if photo else None), "readings": len(temps),
+            "min": min(temps) if temps else None, "max": max(temps) if temps else None,
+            "avg": round(sum(temps) / len(temps), 2) if temps else None,
+            "alert_count": alert_q.count(), "series": [round(t, 1) for t in temps[-60:]],
+            "alerts": [{"level": a.level, "message": a.message, "time": a.created_at.isoformat()}
+                       for a in recent]}
+
+
+@app.get("/api/report/{kind}")
+def report(kind: str, db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    out = io.StringIO()
+    w = csv.writer(out)
+    if kind == "readings":
+        w.writerow(["time_utc", "room", "temperature_c", "humidity_pct"])
+        for r in db.query(models.Reading).order_by(models.Reading.id):
+            w.writerow([r.created_at.isoformat(), r.room, r.temperature, r.humidity])
+    elif kind == "alerts":
+        w.writerow(["time_utc", "room", "level", "message"])
+        for a in db.query(models.Alert).order_by(models.Alert.id):
+            w.writerow([a.created_at.isoformat(), a.room, a.level, a.message])
+    elif kind == "batches":
+        w.writerow(["batch_code", "species", "weight_kg", "room", "arrived_utc", "freshness", "confidence"])
+        for b in db.query(models.Batch).order_by(models.Batch.id):
+            w.writerow([b.batch_code, b.species, b.weight_kg, b.location, b.arrived_at.isoformat(),
+                        b.freshness_label or "", b.freshness_confidence if b.freshness_confidence is not None else ""])
+    else:
+        raise HTTPException(404, "Unknown report")
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="coldcare_{kind}.csv"'})
+
+
+@app.get("/api/users")
+def list_users(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    return [{"id": u.id, "username": u.username, "role": u.role}
+            for u in db.query(models.User).order_by(models.User.id)]
+
+
+@app.delete("/api/users/{user_id}")
+def delete_user(user_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    u = db.get(models.User, user_id)
+    if not u:
+        raise HTTPException(404, "Account not found")
+    if u.id == admin.id:
+        raise HTTPException(400, "You cannot delete your own account.")
+    db.delete(u)
+    db.commit()
+    return {"ok": True}
 
 
 # ---------- website ----------
