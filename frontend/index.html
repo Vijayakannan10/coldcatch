@@ -79,6 +79,8 @@ button.danger{color:var(--crit);border-color:var(--crit)}#fbar{margin-bottom:10p
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin:12px 0}.stats div{background:var(--p2);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--muted)}.stats b{display:block;font-size:18px;color:var(--ink)}
 .qr{width:150px;height:150px;background:#fff;padding:6px;border-radius:8px}.lim{display:grid;gap:4px;font-size:13px;color:var(--muted)}.lim input{width:150px}
 .urow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.fish{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.fish img{width:36px;height:36px;object-fit:cover;border-radius:6px}
+.chip{font-size:12px;background:var(--p2);border:1px solid var(--line);border-radius:99px;padding:2px 10px}
 .mini{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.mini img{width:54px;height:54px;object-fit:cover;border-radius:8px}
 .mbox ul{padding-left:18px;margin:6px 0;font-size:13px}
 .page{display:grid;gap:18px}
@@ -167,7 +169,10 @@ nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(-
 const $=id=>document.getElementById(id);
 const ROOMS=["Room-1","Room-2","Room-3"], STALE=20000;
 let BATCHES=[];
-function countRooms(){ROOMS.forEach(r=>{const n=BATCHES.filter(b=>b.location===r).length,el=$("n-"+r);if(el)el.textContent=n?n+(n>1?" batches":" batch")+" inside":"No fish stored"})}
+function countRooms(){ROOMS.forEach(r=>{const mine=BATCHES.filter(b=>b.location===r),el=$("n-"+r),fl=$("f-"+r);if(!el)return;
+  el.textContent=mine.length?mine.length+(mine.length>1?" batches":" batch")+" inside":"No fish stored";
+  if(fl){fl.innerHTML="";mine.slice(0,4).forEach(b=>{if(b.photo){const i=document.createElement("img");i.src=b.photo;i.alt=b.species;i.title=b.batch_code+" · "+b.species;fl.append(i)}
+    else{const c=document.createElement("span");c.className="chip";c.textContent=b.species;fl.append(c)}})}})}
 let limits={warn_temp:4,crit_temp:7,max_hum:95,min_hum:70},meName="",isAdmin=false;
 const R={}; ROOMS.forEach(r=>R[r]={t:[],h:[],x:[],last:0});
 let sel="Room-1", chart;
@@ -197,7 +202,7 @@ function status(id){const o=R[id],t=o.t[o.t.length-1];
 const LABEL={ok:"Normal",warn:"Warm",crit:"Too warm",off:"No signal"};
 function buildRooms(){$("rooms").innerHTML=ROOMS.map(r=>`<div class="room" id="c-${r}" data-r="${r}"><div class="rh"><b>${r}</b><span class="pill" id="p-${r}">…</span></div>
  <div class="rv"><span class="num" id="t-${r}">–</span><small>°C</small><span class="num hh" id="h-${r}">–</span><small>% RH</small></div>
- <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div><div class="ago" id="n-${r}"></div></div>`).join("");
+ <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div><div class="ago" id="n-${r}"></div><div class="fish" id="f-${r}"></div></div>`).join("");
   document.querySelectorAll(".room").forEach(c=>c.onclick=()=>{sel=c.dataset.r;drawChart();paint();openRoom(sel)});
   $("loc").innerHTML=$("bsel").innerHTML="";ROOMS.forEach(r=>{const o=document.createElement("option");o.value=o.textContent=r;$("loc").append(o)})}
 function agoText(ms){const sec=Math.max(0,Math.round(ms/1000));return sec<120?sec+" s ago":Math.round(sec/60)+" min ago"}
@@ -327,10 +332,10 @@ async function openRoom(r){
   const f=v=>v.toFixed(1),avg=t.length?t.reduce((a,b)=>a+b,0)/t.length:null;
   $("mbody").innerHTML=`<h3>${esc(r)}</h3><span class="tag ${cls}">${LABEL[st]}</span>
    <div class="muted">${o.last?"Last reading "+agoText(Date.now()-o.last):"No readings yet"}. Status shows the room temperature sensor. It does not depend on the fish.</div>
+   <h2 style="margin-top:14px;font-size:16px">Fish inside ${esc(r)}</h2><div id="rb"></div>
    <div class="stats"><div><b>${t.length?f(t[t.length-1]):"–"}</b>now °C</div><div><b>${o.h.length?Math.round(o.h[o.h.length-1]):"–"}</b>humidity %</div>
     <div><b>${t.length?f(Math.min(...t)):"–"}</b>lowest °C</div><div><b>${avg==null?"–":f(avg)}</b>average °C</div><div><b>${t.length?f(Math.max(...t)):"–"}</b>highest °C</div><div><b>${mine.length}</b>fish batches inside</div></div>
    ${pts?`<svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline points="${pts}"/></svg><div class="muted">Last ${t.length} readings</div>`:""}
-   <h2 style="margin-top:14px;font-size:16px">Fish inside ${esc(r)}</h2><div id="rb"></div>
    <h2 style="margin-top:14px;font-size:16px">Alerts for ${esc(r)}</h2><ul id="ra"></ul>`;
   const rb=$("rb");if(!mine.length)rb.innerHTML='<div class="muted">No fish stored in this room.</div>';
   mine.forEach(b=>{const l=b.freshness_label,row=document.createElement("div");row.className="mini";
