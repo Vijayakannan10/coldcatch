@@ -402,6 +402,36 @@ def save_settings(data: LimitsIn, db: Session = Depends(get_db), _admin=Depends(
     return get_limits(db)
 
 
+class BatchMove(BaseModel):
+    location: str
+
+
+@app.patch("/api/batches/{batch_id}")
+def move_batch(batch_id: int, data: BatchMove, db: Session = Depends(get_db),
+               _user=Depends(auth.get_current_user)):
+    if data.location not in SIM_ROOMS:
+        raise HTTPException(400, "Unknown room.")
+    b = db.get(models.Batch, batch_id)
+    if not b:
+        raise HTTPException(404, "Batch not found")
+    b.location = data.location
+    db.commit()
+    return batch_dict(b)
+
+
+@app.post("/api/alerts/test")
+async def test_alert(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Admin only: creates one red test alert so you can check that alerts and pop-ups work."""
+    a = models.Alert(room="Room-1", level="critical",
+                     message="Room-1: TEST ALERT. This only checks that alerts work.")
+    db.add(a)
+    db.commit()
+    db.refresh(a)
+    await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
+                        "time": a.created_at.isoformat()})
+    return {"ok": True}
+
+
 @app.get("/api/qr")
 def qr_png(data: str, _user=Depends(auth.get_current_user)):
     if len(data) > 300:

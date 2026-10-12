@@ -122,7 +122,7 @@ nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(-
   <div class="rooms" id="rooms"></div>
   <div class="grid2">
     <section><h2 id="ctitle">Room-1 history</h2><canvas id="chart" height="130"></canvas></section>
-    <section><h2>Alerts</h2><ul id="alerts"></ul><div class="muted" id="noal">No alerts yet.</div></section>
+    <section><h2>Alerts</h2><ul id="alerts"></ul><div class="muted" id="noal">No alerts yet.</div><div class="muted" id="limtxt"></div></section>
   </div>
   </div>
   <div class="page" id="pg-batches" hidden>
@@ -151,7 +151,8 @@ nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(-
     <label class="lim">Critical temp (°C)<input id="lim_crit_temp" type="number" step="0.1" required></label>
     <label class="lim">Highest humidity (%)<input id="lim_max_hum" type="number" step="1" required></label>
     <label class="lim">Lowest humidity (%)<input id="lim_min_hum" type="number" step="1" required></label>
-    <button type="submit" id="lsave">Save limits</button></form><div class="muted" id="lmsg2">Only an admin can change these numbers.</div></section>
+    <button type="submit" id="lsave">Save limits</button></form><div class="muted" id="lmsg2">Only an admin can change these numbers.</div>
+    <div class="acts"><button type="button" id="tbtn" hidden>Send test alert</button></div></section>
   </div>
   <div class="page" id="pg-accounts" hidden>
   <section id="adminbox" hidden><h2>Accounts</h2>
@@ -254,6 +255,10 @@ async function loadBatches(){const all=await(await api("/api/batches")).json();B
     mk(b.photo?"Replace photo":"Add photo","ghost",()=>pickFor(b));
     if(b.photo)mk("Delete photo","ghost danger",()=>removeItem(b,true));
     mk("Delete batch","ghost danger",()=>removeItem(b,false));
+    const rs=document.createElement("select");rs.title="Room of this batch";
+    ROOMS.forEach(r=>{const o=document.createElement("option");o.value=o.textContent=r;rs.append(o)});rs.value=b.location;
+    rs.onchange=async()=>{await api("/api/batches/"+b.id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({location:rs.value})});loadBatches()};
+    a.append(rs);
     g.append(c)});
   lives(list)}
 function pickFor(b){go("photo");$("bsel").value=b.id;$("result").textContent="Choose a new photo for "+b.batch_code+", then press Check freshness.";
@@ -298,11 +303,13 @@ $("iform").onsubmit=async e=>{e.preventDefault();const f=$("file").files[0];if(!
 
 /* ---- settings, reports, accounts, QR and history ---- */
 async function loadLimits(){try{limits=await(await api("/api/settings")).json()}catch(e){}
-  Object.keys(limits).forEach(k=>{const el=$("lim_"+k);if(el)el.value=limits[k]})}
+  Object.keys(limits).forEach(k=>{const el=$("lim_"+k);if(el)el.value=limits[k]});showLim()}
+function showLim(){$("limtxt").textContent="Alert limits now: warning from "+limits.warn_temp+"°C, critical from "+limits.crit_temp+"°C."}
+$("tbtn").onclick=async()=>{const r=await api("/api/alerts/test",{method:"POST"});$("lmsg2").textContent=r.ok?"Test alert sent. A red pop-up should appear now.":"Could not send the test alert."};
 $("lform2").onsubmit=async e=>{e.preventDefault();const body={};Object.keys(limits).forEach(k=>body[k]=parseFloat($("lim_"+k).value));
   const r=await api("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}),d=await r.json();
   if(!r.ok){$("lmsg2").textContent=typeof d.detail==="string"?d.detail:"Please check the numbers.";return}
-  limits=d;$("lmsg2").textContent="Saved. The new limits apply to the next readings.";paint()};
+  limits=d;showLim();$("lmsg2").textContent="Saved. The new limits apply to the next readings.";paint()};
 document.querySelectorAll(".dl").forEach(b=>b.onclick=async()=>{const r=await api("/api/report/"+b.dataset.kind),u=URL.createObjectURL(await r.blob()),
   a=document.createElement("a");a.href=u;a.download="coldcare_"+b.dataset.kind+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)});
 async function loadUsers(){const list=await(await api("/api/users")).json(),box=$("ulist");box.innerHTML="";
@@ -368,7 +375,7 @@ async function start(name,role){$("login").hidden=true;$("app").hidden=false;$("
     if(rows.length)R[r].last=new Date(rows[rows.length-1].time+"Z").getTime()}
   (await(await api("/api/alerts")).json()).reverse().forEach(a=>alertRow(a,false));
   drawChart();paint();loadBatches();connect();setInterval(paint,2000);setInterval(()=>loadBatches(),60000);
-  ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
+  ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("tbtn").hidden=!isAdmin;$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
   $("navacc").hidden=!isAdmin;go(location.hash.slice(1)||"dashboard");
   const qb=new URLSearchParams(location.search).get("batch");if(qb){go("batches");openBatch(qb)}}
 (async()=>{if(!getT())return showLogin();try{const m=await(await api("/api/auth/me")).json();start(m.username,m.role)}catch(e){}})();
