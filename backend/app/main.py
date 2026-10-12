@@ -141,6 +141,39 @@ def me(user: models.User = Depends(auth.get_current_user)):
     return {"username": user.username, "role": user.role}
 
 
+# ---------- alert rules (kept here so alerts always work) ----------
+DEFAULT_LIMITS = {"warn_temp": 4.0, "crit_temp": 7.0, "max_hum": 95.0, "min_hum": 70.0}
+
+
+def check_reading(room: str, temperature: float, humidity: float, lim: dict):
+    """Returns a list of (level, message)."""
+    found = []
+    if temperature >= lim["crit_temp"]:
+        found.append(("critical", f"{room}: temperature {temperature:.1f}°C is far too high. Check the refrigeration now."))
+    elif temperature >= lim["warn_temp"]:
+        found.append(("warning", f"{room}: temperature {temperature:.1f}°C is above the safe limit of {lim['warn_temp']:g}°C."))
+    if humidity > lim["max_hum"]:
+        found.append(("warning", f"{room}: humidity {humidity:.0f}% is too high."))
+    elif humidity < lim["min_hum"]:
+        found.append(("warning", f"{room}: humidity {humidity:.0f}% is too low."))
+    return found
+
+
+def get_limits(db: Session) -> dict:
+    limits = dict(DEFAULT_LIMITS)
+    Setting = getattr(models, "Setting", None)
+    if Setting is None:
+        return limits
+    try:
+        for row in db.query(Setting).all():
+            if row.key in limits:
+                limits[row.key] = row.value
+    except Exception as e:
+        db.rollback()
+        print("limits error:", repr(e))
+    return limits
+
+
 # ---------- sensor readings (sent by the sensor with a device key) ----------
 async def store_reading(db: Session, room: str, temperature: float, humidity: float):
     r = models.Reading(room=room, temperature=temperature, humidity=humidity)
@@ -149,13 +182,17 @@ async def store_reading(db: Session, room: str, temperature: float, humidity: fl
     db.refresh(r)
     await hub.send_all({"type": "reading", "room": r.room, "temperature": r.temperature,
                         "humidity": r.humidity, "time": r.created_at.isoformat()})
-    for level, text in alerts.check_reading(room, temperature, humidity, get_limits(db)):
-        a = models.Alert(room=room, level=level, message=text)
-        db.add(a)
-        db.commit()
-        db.refresh(a)
-        await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
-                            "time": a.created_at.isoformat()})
+    try:
+        for level, text in check_reading(room, temperature, humidity, get_limits(db)):
+            a = models.Alert(room=room, level=level, message=text)
+            db.add(a)
+            db.commit()
+            db.refresh(a)
+            await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
+                                "time": a.created_at.isoformat()})
+    except Exception as e:
+        db.rollback()
+        print("alert error:", repr(e))
 
 
 @app.post("/api/readings")
@@ -335,14 +372,6 @@ def require_admin(user: models.User = Depends(auth.get_current_user)):
     return user
 
 
-def get_limits(db: Session) -> dict:
-    limits = dict(alerts.DEFAULTS)
-    for row in db.query(models.Setting).all():
-        if row.key in limits:
-            limits[row.key] = row.value
-    return limits
-
-
 class LimitsIn(BaseModel):
     warn_temp: float
     crit_temp: float
@@ -357,6 +386,8 @@ def read_settings(db: Session = Depends(get_db), _user=Depends(auth.get_current_
 
 @app.put("/api/settings")
 def save_settings(data: LimitsIn, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    if not hasattr(models, "Setting"):
+        raise HTTPException(500, "backend/app/models.py is old. Please replace it with the new models.py.")
     if data.warn_temp >= data.crit_temp:
         raise HTTPException(400, "The warning temperature must be lower than the critical temperature.")
     if data.min_hum >= data.max_hum:

@@ -48,3 +48,10 @@ class BatchPhoto(Base):
     id = Column(Integer, primary_key=True)
     batch_id = Column(Integer, unique=True, index=True)
     data = Column(Text)
+
+
+class Setting(Base):
+    """Alert limits that the admin can change (one row per limit)."""
+    __tablename__ = "settings"
+    key = Column(String, primary_key=True)
+    value = Column(Float)
