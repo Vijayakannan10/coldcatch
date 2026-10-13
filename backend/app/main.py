@@ -7,6 +7,9 @@ import json
 import os
 import random
 import sys
+import time as _time
+import urllib.parse
+import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -175,6 +178,38 @@ def get_limits(db: Session) -> dict:
 
 
 # ---------- sensor readings (sent by the sensor with a device key) ----------
+# ---------- Telegram phone alerts (optional) ----------
+TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "")
+TG_LEVELS = [x.strip() for x in os.getenv("TELEGRAM_LEVELS", "critical").split(",")]
+TG_COOLDOWN = int(os.getenv("TELEGRAM_COOLDOWN", "600"))   # seconds between messages for one room
+_tg_last = {}
+
+
+def telegram_ready() -> bool:
+    return bool(TG_TOKEN and TG_CHAT)
+
+
+def _tg_send(text: str):
+    data = urllib.parse.urlencode({"chat_id": TG_CHAT, "text": text}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=data)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.status == 200
+
+
+async def notify_telegram(room: str, level: str, text: str):
+    if not telegram_ready() or level not in TG_LEVELS:
+        return
+    now = _time.time()
+    if now - _tg_last.get(room, 0) < TG_COOLDOWN:      # do not flood the phone
+        return
+    _tg_last[room] = now
+    try:
+        await asyncio.to_thread(_tg_send, "KARE ColdCare alert\n" + text)
+    except Exception as e:
+        print("telegram error:", repr(e))
+
+
 async def store_reading(db: Session, room: str, temperature: float, humidity: float):
     r = models.Reading(room=room, temperature=temperature, humidity=humidity)
     db.add(r)
@@ -190,6 +225,7 @@ async def store_reading(db: Session, room: str, temperature: float, humidity: fl
             db.refresh(a)
             await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
                                 "time": a.created_at.isoformat()})
+            await notify_telegram(room, level, text)
     except Exception as e:
         db.rollback()
         print("alert error:", repr(e))
@@ -429,6 +465,22 @@ async def test_alert(db: Session = Depends(get_db), _admin=Depends(require_admin
     db.refresh(a)
     await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
                         "time": a.created_at.isoformat()})
+    return {"ok": True}
+
+
+@app.get("/api/telegram/status")
+def telegram_status(_user=Depends(auth.get_current_user)):
+    return {"configured": telegram_ready()}
+
+
+@app.post("/api/telegram/test")
+async def telegram_test(_admin=Depends(require_admin)):
+    if not telegram_ready():
+        raise HTTPException(400, "Telegram is not set up yet. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.")
+    try:
+        await asyncio.to_thread(_tg_send, "KARE ColdCare: this is a test message. Phone alerts work.")
+    except Exception as e:
+        raise HTTPException(502, "Telegram did not accept the message. Check the token and the chat id. " + str(e)[:80])
     return {"ok": True}
 
 
