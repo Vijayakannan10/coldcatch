@@ -468,6 +468,76 @@ async def test_alert(db: Session = Depends(get_db), _admin=Depends(require_admin
     return {"ok": True}
 
 
+class RestoreIn(BaseModel):
+    app: str
+    version: int
+    limits: Optional[dict] = None
+    batches: List[dict] = []
+
+
+@app.get("/api/backup")
+def backup(db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Admin only: one file with fish batches, their photos and the alert limits. Accounts are not included."""
+    photos = {p.batch_id: p.data for p in db.query(models.BatchPhoto).all()}
+    items = []
+    for b in db.query(models.Batch).order_by(models.Batch.id):
+        items.append({"batch_code": b.batch_code, "species": b.species, "weight_kg": b.weight_kg,
+                      "location": b.location, "arrived_at": b.arrived_at.isoformat(),
+                      "freshness_label": b.freshness_label, "freshness_confidence": b.freshness_confidence,
+                      "photo": photos.get(b.id)})
+    return {"app": "KARE ColdCare", "version": 1, "created_utc": datetime.utcnow().isoformat(),
+            "limits": get_limits(db), "batches": items}
+
+
+@app.post("/api/restore")
+def restore(data: RestoreIn, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Admin only: puts batches, photos and alert limits from a backup file into this database."""
+    if data.app != "KARE ColdCare" or data.version != 1:
+        raise HTTPException(400, "This is not a KARE ColdCare backup file.")
+    added = skipped = 0
+    for item in data.batches:
+        try:
+            code = str(item["batch_code"])
+            if db.query(models.Batch).filter(models.Batch.batch_code == code).first():
+                skipped += 1
+                continue
+            room = item.get("location")
+            conf = item.get("freshness_confidence")
+            b = models.Batch(batch_code=code, species=str(item.get("species", "")),
+                             weight_kg=float(item.get("weight_kg") or 0),
+                             location=room if room in SIM_ROOMS else "Room-1",
+                             arrived_at=datetime.fromisoformat(str(item["arrived_at"])),
+                             freshness_label=item.get("freshness_label"),
+                             freshness_confidence=float(conf) if conf is not None else None)
+        except Exception:
+            skipped += 1
+            continue
+        db.add(b)
+        db.flush()
+        photo = item.get("photo")
+        if isinstance(photo, str) and 0 < len(photo) < 400000:
+            try:
+                base64.b64decode(photo, validate=True)
+                db.add(models.BatchPhoto(batch_id=b.id, data=photo))
+            except Exception:
+                pass
+        added += 1
+    if data.limits and hasattr(models, "Setting"):
+        for key, value in data.limits.items():
+            if key in DEFAULT_LIMITS:
+                try:
+                    value = float(value)
+                except Exception:
+                    continue
+                row = db.get(models.Setting, key)
+                if row:
+                    row.value = value
+                else:
+                    db.add(models.Setting(key=key, value=value))
+    db.commit()
+    return {"added": added, "skipped": skipped}
+
+
 @app.get("/api/telegram/status")
 def telegram_status(_user=Depends(auth.get_current_user)):
     return {"configured": telegram_ready()}

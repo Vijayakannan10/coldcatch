@@ -146,6 +146,11 @@ nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(-
   <div class="page" id="pg-reports" hidden>
   <section><h2>Reports</h2><div class="muted">Download your data as CSV files. They open in Excel.</div>
     <div class="acts"><button class="dl" data-kind="readings">Readings</button><button class="dl" data-kind="alerts">Alerts</button><button class="dl" data-kind="batches">Batches</button></div></section>
+  <section id="bkbox" hidden><h2>Backup and restore</h2>
+    <div class="muted">Save your fish batches, their photos and the alert limits in one file. Restore it later into a new database. Accounts are not included, so create the admin account first.</div>
+    <div class="acts"><button type="button" id="bkbtn">Download backup</button></div>
+    <form class="row" id="rform" style="margin-top:12px"><input type="file" id="rfile" accept=".json,application/json" required><button type="submit" class="ghost">Restore from backup</button></form>
+    <div class="muted" id="bkmsg"></div></section>
   </div>
   <div class="page" id="pg-limits" hidden>
   <section><h2>Alert limits</h2><form class="row" id="lform2">
@@ -366,6 +371,17 @@ async function openBatch(id){const res=await api("/api/batches/"+id+"/history");
 function closeModal(){$("modal").hidden=true;if(location.search)history.replaceState(null,"",location.pathname)}
 $("mclose").onclick=closeModal;$("modal").onclick=e=>{if(e.target.id==="modal")closeModal()};
 
+/* ---- backup and restore ---- */
+$("bkbtn").onclick=async()=>{const r=await api("/api/backup");if(!r.ok){$("bkmsg").textContent="Could not make the backup.";return}
+  const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="coldcare_backup_"+new Date().toISOString().slice(0,10)+".json";
+  a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);$("bkmsg").textContent="Backup downloaded. Keep the file safe."};
+$("rform").onsubmit=async e=>{e.preventDefault();const f=$("rfile").files[0];if(!f)return;
+  if(!confirm("Restore batches from this file? Batches that already exist are skipped."))return;
+  let data;try{data=JSON.parse(await f.text())}catch(x){$("bkmsg").textContent="This file is not a valid backup.";return}
+  const r=await api("/api/restore",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)}),d=await r.json();
+  $("bkmsg").textContent=r.ok?"Restored "+d.added+" batches. Skipped "+d.skipped+" that already exist.":(typeof d.detail==="string"?d.detail:"The file could not be restored.");
+  if(r.ok){e.target.reset();loadBatches();loadLimits()}};
+
 /* ---- sound, voice and phone alerts ---- */
 let soundOn=(()=>{try{return localStorage.getItem("cc_sound")!=="off"}catch(e){return true}})(),audioCtx=null,lastVoice=0;
 function updSnd(){$("snd").textContent="Sound: "+(soundOn?"on":"off")}
@@ -399,7 +415,7 @@ async function start(name,role){$("login").hidden=true;$("app").hidden=false;$("
     if(rows.length)R[r].last=new Date(rows[rows.length-1].time+"Z").getTime()}
   (await(await api("/api/alerts")).json()).reverse().forEach(a=>alertRow(a,false));
   drawChart();paint();loadBatches();connect();setInterval(paint,2000);setInterval(()=>loadBatches(),60000);
-  ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("tbtn").hidden=!isAdmin;loadTg();$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
+  ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("tbtn").hidden=!isAdmin;$("bkbox").hidden=!isAdmin;loadTg();$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
   $("navacc").hidden=!isAdmin;go(location.hash.slice(1)||"dashboard");
   const qb=new URLSearchParams(location.search).get("batch");if(qb){go("batches");openBatch(qb)}}
 (async()=>{if(!getT())return showLogin();try{const m=await(await api("/api/auth/me")).json();start(m.username,m.role)}catch(e){}})();
