@@ -538,6 +538,56 @@ def restore(data: RestoreIn, db: Session = Depends(get_db), _admin=Depends(requi
     return {"added": added, "skipped": skipped}
 
 
+@app.get("/healthz")
+def healthz():
+    """Tiny page for the keep-awake pinger. It does not touch the database."""
+    return {"ok": True}
+
+
+@app.get("/api/report.pdf")
+def report_pdf(db: Session = Depends(get_db), _user=Depends(auth.get_current_user)):
+    """One-click PDF report with the college logo."""
+    from .report import build_pdf
+    now = datetime.utcnow()
+    lim = get_limits(db)
+    since = now - timedelta(hours=24)
+    rooms, series = [], {}
+    for name in SIM_ROOMS:
+        rows = (db.query(models.Reading).filter(models.Reading.room == name)
+                .order_by(models.Reading.id.desc()).limit(60).all())
+        rows.reverse()
+        series[name] = [round(r.temperature, 1) for r in rows]
+        last = rows[-1] if rows else None
+        hi, lo, avg = db.query(func.max(models.Reading.temperature), func.min(models.Reading.temperature),
+                               func.avg(models.Reading.temperature)).filter(
+            models.Reading.room == name, models.Reading.created_at >= since).first()
+        if last is None or (now - last.created_at).total_seconds() > 60:
+            status = "No signal"
+        elif last.temperature >= lim["crit_temp"]:
+            status = "Critical"
+        elif last.temperature >= lim["warn_temp"]:
+            status = "Warning"
+        else:
+            status = "Normal"
+        rooms.append({"room": name, "status": status, "temp": last.temperature if last else None,
+                      "hum": last.humidity if last else None, "max24": hi, "avg24": avg, "min24": lo,
+                      "batches": db.query(models.Batch).filter(models.Batch.location == name).count()})
+    summary = {n: {"critical": 0, "warning": 0} for n in SIM_ROOMS}
+    day_alerts = db.query(models.Alert).filter(models.Alert.created_at >= since).order_by(models.Alert.id.desc()).all()
+    for a in day_alerts:
+        if a.room in summary and a.level in summary[a.room]:
+            summary[a.room][a.level] += 1
+    batches = db.query(models.Batch).order_by(models.Batch.id.desc()).limit(15).all()
+    data = {"generated": now, "limits": lim, "rooms": rooms, "series": series, "alert_summary": summary,
+            "recent_alerts": [{"time": a.created_at, "level": a.level, "message": a.message} for a in day_alerts[:6]],
+            "batches": [{"code": b.batch_code, "species": b.species, "weight": b.weight_kg, "room": b.location,
+                         "label": b.freshness_label, "confidence": b.freshness_confidence,
+                         "arrived": b.arrived_at} for b in batches],
+            "batch_total": db.query(models.Batch).count()}
+    return Response(build_pdf(data), media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="KARE_ColdCare_report.pdf"'})
+
+
 @app.get("/api/telegram/status")
 def telegram_status(_user=Depends(auth.get_current_user)):
     return {"configured": telegram_ready()}

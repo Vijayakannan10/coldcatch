@@ -8,3 +8,4 @@ pyjwt
 qrcode
 pytest
 httpx
+reportlab
