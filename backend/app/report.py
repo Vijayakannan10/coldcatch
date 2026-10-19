@@ -4,7 +4,7 @@ import io
 from datetime import timedelta
 
 from reportlab.graphics.charts.lineplots import LinePlot
-from reportlab.graphics.shapes import Circle, Drawing, Ellipse, Line, Polygon, String  # pyright: ignore[reportMissingModuleSource]
+from reportlab.graphics.shapes import Circle, Drawing, Ellipse, Line, Polygon, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
