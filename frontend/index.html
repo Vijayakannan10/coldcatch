@@ -88,6 +88,9 @@ nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 28px;border-bottom:1px soli
 nav button{background:transparent;color:var(--muted);border:1px solid transparent;border-radius:99px;padding:7px 16px;font-weight:600}
 nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(--ink);border-color:var(--sea)}
 @media(max-width:820px){nav{flex-wrap:nowrap;overflow-x:auto;padding:10px 12px}nav button{white-space:nowrap}}
+html,body{max-width:100%;overflow-x:hidden}
+.right{max-width:100%;min-width:0}#who{overflow-wrap:anywhere;min-width:0;flex:1 1 140px}
+@media(max-width:820px){header{padding:12px 14px}.right{gap:8px;width:100%}.right button{padding:6px 10px;font-size:13px}.brand{gap:8px}.brand h1{font-size:20px}.college{height:40px;width:40px}.mark{width:36px;height:36px}}
 @media(max-width:820px){.grid2{grid-template-columns:1fr}}
 </style>
 </head>
@@ -144,7 +147,7 @@ nav button:hover{color:var(--ink)}nav button.on{background:var(--p2);color:var(-
   </section>
   </div>
   <div class="page" id="pg-reports" hidden>
-  <section><h2>Reports</h2><div class="muted">Download your data as CSV files. They open in Excel.</div>
+  <section><h2>Reports</h2><div class="muted">Download a neat PDF report, or your data as CSV files. CSV files open in Excel.</div>
     <div class="acts"><button type="button" id="pdfbtn">Download PDF report</button></div>
     <div class="muted" id="pdfmsg"></div>
     <div class="acts"><button class="dl" data-kind="readings">Readings</button><button class="dl" data-kind="alerts">Alerts</button><button class="dl" data-kind="batches">Batches</button></div></section>
@@ -183,7 +186,7 @@ function countRooms(){ROOMS.forEach(r=>{const mine=BATCHES.filter(b=>b.location=
   if(fl){fl.innerHTML="";mine.slice(0,4).forEach(b=>{if(b.photo){const i=document.createElement("img");i.src=b.photo;i.alt=b.species;i.title=b.batch_code+" · "+b.species;fl.append(i)}
     else{const c=document.createElement("span");c.className="chip";c.textContent=b.species;fl.append(c)}})}})}
 let limits={warn_temp:4,crit_temp:7,max_hum:95,min_hum:70},meName="",isAdmin=false;
-const R={}; ROOMS.forEach(r=>R[r]={t:[],h:[],x:[],last:0});
+const R={}; ROOMS.forEach(r=>R[r]={t:[],h:[],x:[],last:0,gas:null,gasAt:0});
 let sel="Room-1", chart;
 const tm=t=>new Date(t+(t.endsWith("Z")?"":"Z")).toLocaleTimeString();
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -211,7 +214,7 @@ function status(id){const o=R[id],t=o.t[o.t.length-1];
 const LABEL={ok:"Normal",warn:"Warm",crit:"Too warm",off:"No signal"};
 function buildRooms(){$("rooms").innerHTML=ROOMS.map(r=>`<div class="room" id="c-${r}" data-r="${r}"><div class="rh"><b>${r}</b><span class="pill" id="p-${r}">…</span></div>
  <div class="rv"><span class="num" id="t-${r}">–</span><small>°C</small><span class="num hh" id="h-${r}">–</span><small>% RH</small></div>
- <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div><div class="ago" id="n-${r}"></div><div class="fish" id="f-${r}"></div></div>`).join("");
+ <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline id="s-${r}" points=""/></svg><div class="ago" id="a-${r}">no data yet</div><div class="ago" id="n-${r}"></div><div class="ago" id="g-${r}"></div><div class="fish" id="f-${r}"></div></div>`).join("");
   document.querySelectorAll(".room").forEach(c=>c.onclick=()=>{sel=c.dataset.r;drawChart();paint();openRoom(sel)});
   $("loc").innerHTML=$("bsel").innerHTML="";ROOMS.forEach(r=>{const o=document.createElement("option");o.value=o.textContent=r;$("loc").append(o)})}
 function agoText(ms){const sec=Math.max(0,Math.round(ms/1000));return sec<120?sec+" s ago":Math.round(sec/60)+" min ago"}
@@ -219,6 +222,7 @@ function paint(){let worst="ok";const rank={ok:0,off:1,warn:2,crit:3},g={crit:[]
   ROOMS.forEach(r=>{const s=status(r),o=R[r],c=$("c-"+r);c.className="room "+s+(r===sel?" sel":"");$("p-"+r).textContent=LABEL[s];
     $("t-"+r).textContent=o.t.length?o.t[o.t.length-1].toFixed(1):"–";$("h-"+r).textContent=o.h.length?Math.round(o.h[o.h.length-1]):"–";
     $("a-"+r).textContent=o.last?"Last reading "+agoText(Date.now()-o.last):"no data yet";
+    const gl=$("g-"+r);if(gl){if(o.gas!=null&&Date.now()-o.gasAt<30000){gl.textContent="Gas "+(o.gas>=0?"+":"")+Math.round(o.gas)+"% above normal";gl.style.color=o.gas>=60?"var(--crit)":o.gas>=30?"var(--warn)":""}else gl.textContent=""}
     if(rank[s]>rank[worst])worst=s;if(s!=="ok")g[s].push(r)});
   const parts=[];if(g.crit.length)parts.push("ALERT: too warm in "+g.crit.join(", "));
   if(g.warn.length)parts.push("Warning: warm in "+g.warn.join(", "));if(g.off.length)parts.push("No signal from "+g.off.join(", "));
@@ -246,7 +250,7 @@ function alertRow(a,fresh){$("noal").hidden=true;const li=document.createElement
 function connect(){const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?token="+encodeURIComponent(getT()||""));
   ws.onopen=()=>{$("dot").className="dot on";$("st").textContent="Live"};
   ws.onclose=()=>{$("dot").className="dot";if(!getT())return;$("st").textContent="Reconnecting…";setTimeout(connect,2000)};
-  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==="reading")push(m.room,m.temperature,m.humidity,m.time);if(m.type==="alert")alertRow(m,true)}}
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==="reading"){push(m.room,m.temperature,m.humidity,m.time);if(m.gas!=null&&R[m.room]){R[m.room].gas=m.gas;R[m.room].gasAt=Date.now();paint()}}if(m.type==="alert")alertRow(m,true)}}
 
 /* ---- batches ---- */
 let roomFilter=null;
@@ -392,7 +396,11 @@ function beep(){try{audioCtx=audioCtx||new(window.AudioContext||window.webkitAud
 function speak(t){try{if(!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(t);u.lang=lang==="ta"?"ta-IN":"en-US";u.rate=.95;speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
 function alarm(a){if(!soundOn||a.level!=="critical"||Date.now()-lastVoice<20000)return;lastVoice=Date.now();beep();
   const room=a.message.split(":")[0].replace("-"," ");
-  setTimeout(()=>speak(lang==="ta"?(a.message.includes("TEST ALERT")?"இது ஒரு சோதனை எச்சரிக்கை.":"அவசர எச்சரிக்கை. "+room+" மிகவும் வெப்பமாக உள்ளது. உடனே குளிர்பதனத்தைச் சரிபார்க்கவும்."):(a.message.includes("TEST ALERT")?"This is a test alert.":"Critical alert. "+room+" is too warm. Check the refrigeration now.")),400)}
+  setTimeout(()=>speak(spoken(a,room)),400)}
+function spoken(a,room){const ta=lang==="ta";
+  if(a.message.includes("TEST ALERT"))return ta?"இது ஒரு சோதனை எச்சரிக்கை.":"This is a test alert.";
+  if(a.message.includes("gas level"))return ta?"எச்சரிக்கை. "+room+" இல் வாயு அளவு அதிகம். மீனைச் சரிபார்க்கவும்.":"Alert. Gas level is high in "+room+". Check the fish.";
+  return ta?"அவசர எச்சரிக்கை. "+room+" மிகவும் வெப்பமாக உள்ளது. உடனே குளிர்பதனத்தைச் சரிபார்க்கவும்.":"Critical alert. "+room+" is too warm. Check the refrigeration now."}
 $("snd").onclick=()=>{soundOn=!soundOn;try{localStorage.setItem("cc_sound",soundOn?"on":"off")}catch(e){}updSnd();if(soundOn){beep();speak("Sound alerts are on.")}};
 updSnd();
 async function loadTg(){try{const r=await(await api("/api/telegram/status")).json();
@@ -432,6 +440,7 @@ const TA={
 "Save photo to this batch":"இந்தத் தொகுதியில் புகைப்படத்தைச் சேமி",
 "Download PDF report":"PDF அறிக்கையைப் பதிவிறக்கு","Making the report…":"அறிக்கை உருவாக்குகிறது…",
 "Report downloaded.":"அறிக்கை பதிவிறக்கப்பட்டது.","Could not make the PDF report.":"PDF அறிக்கையை உருவாக்க முடியவில்லை.",
+"Download a neat PDF report, or your data as CSV files. CSV files open in Excel.":"நேர்த்தியான PDF அறிக்கையை அல்லது உங்கள் தரவை CSV கோப்புகளாகப் பதிவிறக்கவும். CSV கோப்புகள் Excel இல் திறக்கும்.",
 "Download your data as CSV files. They open in Excel.":"உங்கள் தரவை CSV கோப்புகளாகப் பதிவிறக்கவும். அவை Excel இல் திறக்கும்.",
 "Readings":"அளவீடுகள்","Batches":"தொகுதிகள்","Backup and restore":"காப்புப் பிரதி மற்றும் மீட்பு",
 "Save your fish batches, their photos and the alert limits in one file. Restore it later into a new database. Accounts are not included, so create the admin account first.":"உங்கள் மீன் தொகுதிகள், அவற்றின் புகைப்படங்கள் மற்றும் எச்சரிக்கை வரம்புகளை ஒரே கோப்பில் சேமிக்கவும். பின்னர் புதிய தரவுத்தளத்தில் மீட்டெடுக்கலாம். கணக்குகள் சேர்க்கப்படாது, எனவே முதலில் நிர்வாகி கணக்கை உருவாக்கவும்.",
@@ -486,6 +495,8 @@ const PATS=[
 [/^(Room-\d): humidity (\d+)% is too (high|low)\.$/,m=>`${m[1]}: ஈரப்பதம் ${m[2]}% மிகவும் ${m[3]==="high"?"அதிகம்":"குறைவு"}.`],
 [/^Room-1: TEST ALERT\. This only checks that alerts work\.$/,()=>"Room-1: சோதனை எச்சரிக்கை. இது எச்சரிக்கை அமைப்பைச் சோதிக்க மட்டுமே."],
 [/^(\d{1,2}:\d{2}:\d{2}\s?[AP]M) – (.+)$/,m=>`${m[1]} – ${trText(m[2])||m[2]}`]
+,[/^Gas ([+-]?\d+)% above normal$/,m=>`வாயு சாதாரணத்தை விட ${m[1]}% அதிகம்`],
+[/^(Room-\d): gas level (\d+)% above normal\. Fish may be spoiling\. Check the fish\.$/,m=>`${m[1]}: வாயு அளவு சாதாரணத்தை விட ${m[2]}% அதிகம். மீன் கெட்டுப்போகலாம். மீனைச் சரிபார்க்கவும்.`]
 ];
 function trText(s){
   if(TA[s]!==undefined)return TA[s];
