@@ -27,8 +27,9 @@ SMALL = ParagraphStyle("small", fontName="Helvetica", fontSize=8, textColor=MUTE
 CELL = ParagraphStyle("cell", fontName="Helvetica", fontSize=8.5, textColor=INK, leading=10)
 
 
-def _ist(dt):
-    return (dt + timedelta(hours=5, minutes=30)).strftime("%d %b %Y, %H:%M")
+def _ist(dt, seconds=False):
+    fmt = "%d %b %Y, %H:%M:%S" if seconds else "%d %b %Y, %H:%M"
+    return (dt + timedelta(hours=5, minutes=30)).strftime(fmt)
 
 
 def _num(v, nd=1, unit=""):
@@ -65,7 +66,7 @@ def _table(rows, widths, header=True, extra=None):
 def _chart(series, width):
     names = [n for n, v in series.items() if len(v) > 1]
     if not names:
-        return Paragraph("No readings yet.", BODY)
+        return Paragraph("Not enough readings in the last hour to draw a graph.", BODY)
     h = 46 * mm
     d = Drawing(width, h)
     lp = LinePlot()
@@ -79,6 +80,7 @@ def _chart(series, width):
     lp.xValueAxis.labelTextFormat = lambda v: ""
     lp.xValueAxis.visibleTicks = 0
     lp.yValueAxis.labels.fontSize = 7
+    lp.yValueAxis.labels.fontName = "Helvetica"
     lp.yValueAxis.labelTextFormat = "%.0f"
     lp.yValueAxis.gridStrokeColor = LINE
     lp.yValueAxis.visibleGrid = 1
@@ -88,7 +90,7 @@ def _chart(series, width):
         d.add(Line(x, h - 8, x + 12, h - 8, strokeColor=colors.HexColor(palette[i % 3]), strokeWidth=2))
         d.add(String(x + 16, h - 11, n, fontName="Helvetica", fontSize=8, fillColor=INK))
         x += 70
-    d.add(String(28, 6, "Temperature in \u00b0C, last readings (oldest to newest)", fontName="Helvetica",
+    d.add(String(28, 6, "Temperature in \u00b0C, readings of the last hour (oldest to newest)", fontName="Helvetica",
                  fontSize=7, fillColor=MUTED))
     return d
 
@@ -132,7 +134,7 @@ def build_pdf(data: dict) -> bytes:
     story.append(Spacer(1, 4))
     if data["recent_alerts"]:
         rows = [["Time (IST)", "Level", "Message"]] + [
-            [_ist(a["time"]), a["level"].capitalize(), Paragraph(a["message"], CELL)] for a in data["recent_alerts"]]
+            [_ist(a["time"], True), a["level"].capitalize(), Paragraph(a["message"], CELL)] for a in data["recent_alerts"]]
         story.append(_table(rows, [34 * mm, 20 * mm, width - 54 * mm]))
     else:
         story.append(Paragraph("No alerts in the last 24 hours.", BODY))

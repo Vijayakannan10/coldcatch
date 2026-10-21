@@ -89,6 +89,7 @@ class ReadingIn(BaseModel):
     room: str = "Room-1"
     temperature: float
     humidity: float
+    gas: Optional[float] = None      # optional gas sensor: percent above the clean-air level
 
 
 class BatchIn(BaseModel):
@@ -210,13 +211,21 @@ async def notify_telegram(room: str, level: str, text: str):
         print("telegram error:", repr(e))
 
 
-async def store_reading(db: Session, room: str, temperature: float, humidity: float):
+async def store_reading(db: Session, room: str, temperature: float, humidity: float, gas: Optional[float] = None):
+    global _store_count
     r = models.Reading(room=room, temperature=temperature, humidity=humidity)
     db.add(r)
     db.commit()
+    _store_count += 1
+    if _store_count % 500 == 0:          # keep the database small
+        try:
+            prune(db)
+        except Exception as e:
+            db.rollback()
+            print("prune error:", repr(e))
     db.refresh(r)
     await hub.send_all({"type": "reading", "room": r.room, "temperature": r.temperature,
-                        "humidity": r.humidity, "time": r.created_at.isoformat()})
+                        "humidity": r.humidity, "gas": gas, "time": r.created_at.isoformat()})
     try:
         for level, text in check_reading(room, temperature, humidity, get_limits(db)):
             a = models.Alert(room=room, level=level, message=text)
@@ -229,6 +238,39 @@ async def store_reading(db: Session, room: str, temperature: float, humidity: fl
     except Exception as e:
         db.rollback()
         print("alert error:", repr(e))
+    if gas is not None and abs(gas) < 10000:
+        await handle_gas(db, room, gas)
+
+
+# ---------- experimental gas sensor ----------
+GAS_WARN = float(os.getenv("GAS_WARN", "30"))    # percent above clean air (starting values, calibrate them)
+GAS_CRIT = float(os.getenv("GAS_CRIT", "60"))
+
+
+async def handle_gas(db: Session, room: str, gas: float):
+    try:
+        Gas = getattr(models, "GasReading", None)
+        if Gas is not None:
+            db.add(Gas(room=room, value=gas))
+            db.commit()
+        if gas < GAS_WARN:
+            return
+        since = datetime.utcnow() - timedelta(minutes=10)
+        if (db.query(models.Alert).filter(models.Alert.room == room, models.Alert.message.like("%gas level%"),
+                                          models.Alert.created_at >= since).first()):
+            return                      # one gas alert per room every 10 minutes
+        level = "critical" if gas >= GAS_CRIT else "warning"
+        text = f"{room}: gas level {gas:.0f}% above normal. Fish may be spoiling. Check the fish."
+        a = models.Alert(room=room, level=level, message=text)
+        db.add(a)
+        db.commit()
+        db.refresh(a)
+        await hub.send_all({"type": "alert", "level": a.level, "message": a.message,
+                            "time": a.created_at.isoformat()})
+        await notify_telegram(room, level, text)
+    except Exception as e:
+        db.rollback()
+        print("gas error:", repr(e))
 
 
 @app.post("/api/readings")
@@ -236,7 +278,7 @@ async def add_reading(data: ReadingIn, db: Session = Depends(get_db),
                       x_device_key: Optional[str] = Header(None)):
     if not x_device_key or not hmac.compare_digest(x_device_key, auth.DEVICE_KEY):
         raise HTTPException(401, "Wrong or missing device key.")
-    await store_reading(db, data.room, data.temperature, data.humidity)
+    await store_reading(db, data.room, data.temperature, data.humidity, data.gas)
     return {"ok": True}
 
 
@@ -248,10 +290,18 @@ SIM_ROOMS = {
 }
 
 
+_only = [x.strip() for x in os.getenv("SIMULATE_ROOMS", "").split(",") if x.strip()]
+SIM_ACTIVE = [r for r in SIM_ROOMS if not _only or r in _only]   # rooms that get pretend readings
+_store_count = 0
+
+
 def prune(db: Session):
     """Keep the database small: delete old readings and alerts."""
     db.query(models.Reading).filter(models.Reading.created_at < datetime.utcnow() - timedelta(hours=24)).delete()
     db.query(models.Alert).filter(models.Alert.created_at < datetime.utcnow() - timedelta(hours=48)).delete()
+    Gas = getattr(models, "GasReading", None)
+    if Gas is not None:
+        db.query(Gas).filter(Gas.created_at < datetime.utcnow() - timedelta(hours=24)).delete()
     db.commit()
 
 
@@ -261,6 +311,8 @@ async def simulate():
     while True:
         step += 1
         for name, cfg in SIM_ROOMS.items():
+            if name not in SIM_ACTIVE:
+                continue            # this room has a real sensor
             db = SessionLocal()
             try:
                 spike = (step % cfg["cycle"]) in cfg["spike"]
@@ -556,7 +608,7 @@ def report_pdf(db: Session = Depends(get_db), _user=Depends(auth.get_current_use
         rows = (db.query(models.Reading).filter(models.Reading.room == name)
                 .order_by(models.Reading.id.desc()).limit(60).all())
         rows.reverse()
-        series[name] = [round(r.temperature, 1) for r in rows]
+        series[name] = [round(r.temperature, 1) for r in rows if r.created_at >= now - timedelta(hours=1)]
         last = rows[-1] if rows else None
         hi, lo, avg = db.query(func.max(models.Reading.temperature), func.min(models.Reading.temperature),
                                func.avg(models.Reading.temperature)).filter(
