@@ -166,7 +166,13 @@ html,body{max-width:100%;overflow-x:hidden}
     <button type="submit" id="lsave">Save limits</button></form><div class="muted" id="lmsg2">Only an admin can change these numbers.</div>
     <div class="acts"><button type="button" id="tbtn" hidden>Send test alert</button></div>
     <h2 style="margin-top:18px">Phone alerts (Telegram)</h2><div class="muted" id="tgtxt">Checking…</div>
-    <div class="acts"><button type="button" id="tgbtn" hidden>Send test message to phone</button></div></section>
+    <div class="acts"><button type="button" id="tgbtn" hidden>Send test message to phone</button></div>
+    <h2 style="margin-top:18px">Switches</h2>
+    <div class="muted">Choose when Telegram messages are sent.</div>
+    <div class="acts"><button type="button" class="swm" data-m="viewing" hidden>Only while the website is open</button><button type="button" class="swm" data-m="always" hidden>Always (24/7)</button><button type="button" class="swm" data-m="off" hidden>Off</button></div>
+    <div class="muted">Always (24/7) works together with the UptimeRobot monitor. Without the monitor, the server sleeps when nobody is on the website.</div>
+    <div class="acts"><button type="button" id="swsim" hidden>Pretend sensors: on</button></div>
+    <div class="muted" id="swinfo"></div></section>
   </div>
   <div class="page" id="pg-accounts" hidden>
   <section id="adminbox" hidden><h2>Accounts</h2>
@@ -185,6 +191,7 @@ function countRooms(){ROOMS.forEach(r=>{const mine=BATCHES.filter(b=>b.location=
   el.textContent=mine.length?mine.length+(mine.length>1?" batches":" batch")+" inside":"No fish stored";
   if(fl){fl.innerHTML="";mine.slice(0,4).forEach(b=>{if(b.photo){const i=document.createElement("img");i.src=b.photo;i.alt=b.species;i.title=b.batch_code+" · "+b.species;fl.append(i)}
     else{const c=document.createElement("span");c.className="chip";c.textContent=b.species;fl.append(c)}})}})}
+let WS=null,wantWs=true,retryMs=2000;
 let limits={warn_temp:4,crit_temp:7,max_hum:95,min_hum:70},meName="",isAdmin=false;
 const R={}; ROOMS.forEach(r=>R[r]={t:[],h:[],x:[],last:0,gas:null,gasAt:0});
 let sel="Room-1", chart;
@@ -247,9 +254,9 @@ function alertRow(a,fresh){$("noal").hidden=true;const li=document.createElement
   if(fresh){const d=document.createElement("div");d.className="toast "+a.level;d.textContent=a.message;$("toasts").append(d);setTimeout(()=>d.remove(),6000);alarm(a)}}
 
 /* ---- live connection ---- */
-function connect(){const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?token="+encodeURIComponent(getT()||""));
-  ws.onopen=()=>{$("dot").className="dot on";$("st").textContent="Live"};
-  ws.onclose=()=>{$("dot").className="dot";if(!getT())return;$("st").textContent="Reconnecting…";setTimeout(connect,2000)};
+function connect(){if(WS&&(WS.readyState===0||WS.readyState===1))return;const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?token="+encodeURIComponent(getT()||""));
+  WS=ws;ws.onopen=()=>{retryMs=2000;$("dot").className="dot on";$("st").textContent="Live"};
+  ws.onclose=()=>{$("dot").className="dot";if(WS===ws)WS=null;if(!getT()||!wantWs)return;$("st").textContent="Reconnecting…";setTimeout(()=>{if(wantWs)connect()},retryMs);retryMs=Math.min(retryMs*1.5,15000)};
   ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==="reading"){push(m.room,m.temperature,m.humidity,m.time);if(m.gas!=null&&R[m.room]){R[m.room].gas=m.gas;R[m.room].gasAt=Date.now();paint()}}if(m.type==="alert")alertRow(m,true)}}
 
 /* ---- batches ---- */
@@ -377,6 +384,19 @@ async function openBatch(id){const res=await api("/api/batches/"+id+"/history");
 function closeModal(){$("modal").hidden=true;if(location.search)history.replaceState(null,"",location.pathname)}
 $("mclose").onclick=closeModal;$("modal").onclick=e=>{if(e.target.id==="modal")closeModal()};
 
+/* ---- switches and tab visibility ---- */
+let SW={};
+function paintSwitches(){document.querySelectorAll(".swm").forEach(b=>{const on=SW.tg_mode===b.dataset.m;b.hidden=!isAdmin;b.style.opacity=on?1:.5;b.style.outline=on?"2px solid #7ee4ef":"none"});
+  $("swsim").textContent="Pretend sensors: "+(SW.sim_on?"on":"off");$("swsim").hidden=!isAdmin||!SW.simulate_env;$("swsim").style.opacity=SW.sim_on?1:.6;
+  $("swinfo").textContent="Screens open now: "+(SW.viewers||0)}
+async function loadSwitches(){try{SW=await(await api("/api/switches")).json();paintSwitches()}catch(e){}}
+async function putSwitch(body){const r=await api("/api/switches",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(r.ok){SW=await r.json();paintSwitches()}}
+document.querySelectorAll(".swm").forEach(b=>b.onclick=()=>putSwitch({tg_mode:b.dataset.m}));
+$("swsim").onclick=()=>putSwitch({sim_on:!SW.sim_on});
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){wantWs=false;if(WS)WS.close();$("st").textContent="Paused"}
+  else if(getT()&&!$("app").hidden){wantWs=true;connect();loadBatches();loadSwitches()}});
+
 /* ---- backup and restore ---- */
 $("bkbtn").onclick=async()=>{const r=await api("/api/backup");if(!r.ok){$("bkmsg").textContent="Could not make the backup.";return}
   const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="coldcare_backup_"+new Date().toISOString().slice(0,10)+".json";
@@ -458,7 +478,7 @@ const TA={
 "Phone alerts are not set up yet. Add the Telegram token and chat id in your server settings.":"தொலைபேசி எச்சரிக்கைகள் இன்னும் அமைக்கப்படவில்லை. சேவையக அமைப்புகளில் Telegram டோக்கன் மற்றும் அரட்டை எண்ணைச் சேர்க்கவும்.",
 "Test message sent. Check your phone.":"சோதனைச் செய்தி அனுப்பப்பட்டது. உங்கள் தொலைபேசியைப் பாருங்கள்.",
 "New username":"புதிய பயனர்பெயர்","Password (6+ characters)":"கடவுச்சொல் (6+ எழுத்துகள்)","Account created.":"கணக்கு உருவாக்கப்பட்டது.",
-"Close":"மூடு","Final-year project · Kalasalingam Academy of Research and Education":"இறுதியாண்டு திட்டம் · கலசலிங்கம் ஆராய்ச்சி மற்றும் கல்வி அகாடமி",
+"Close":"மூடு","Paused":"இடைநிறுத்தம்","Switches":"சுவிட்சுகள்","Choose when Telegram messages are sent.":"Telegram செய்திகள் எப்போது அனுப்பப்பட வேண்டும் என்று தேர்ந்தெடுக்கவும்.","Only while the website is open":"இணையதளம் திறந்திருக்கும் போது மட்டும்","Always (24/7)":"எப்போதும் (24/7)","Off":"நிறுத்தம்","Always (24/7) works together with the UptimeRobot monitor. Without the monitor, the server sleeps when nobody is on the website.":"எப்போதும் (24/7) என்பது UptimeRobot monitor உடன் சேர்ந்து வேலை செய்யும். Monitor இல்லாமல், யாரும் இணையதளத்தில் இல்லாதபோது சேவையகம் தூங்கும்.","Pretend sensors: on":"போலி சென்சார்கள்: இயக்கம்","Pretend sensors: off":"போலி சென்சார்கள்: நிறுத்தம்","Final-year project · Kalasalingam Academy of Research and Education":"இறுதியாண்டு திட்டம் · கலசலிங்கம் ஆராய்ச்சி மற்றும் கல்வி அகாடமி",
 "Room temperature since this batch arrived":"இந்தத் தொகுதி வந்ததிலிருந்து அறை வெப்பநிலை",
 "Recent alerts":"சமீபத்திய எச்சரிக்கைகள்","No alerts.":"எச்சரிக்கைகள் இல்லை.","QR code":"QR குறியீடு","Download QR":"QR ஐப் பதிவிறக்கு",
 "Scan to open this batch. Login is needed.":"இந்தத் தொகுதியைத் திறக்க ஸ்கேன் செய்யவும். உள்நுழைவு தேவை.",
@@ -497,6 +517,7 @@ const PATS=[
 [/^(\d{1,2}:\d{2}:\d{2}\s?[AP]M) – (.+)$/,m=>`${m[1]} – ${trText(m[2])||m[2]}`]
 ,[/^Gas ([+-]?\d+)% above normal$/,m=>`வாயு சாதாரணத்தை விட ${m[1]}% அதிகம்`],
 [/^(Room-\d): gas level (\d+)% above normal\. Fish may be spoiling\. Check the fish\.$/,m=>`${m[1]}: வாயு அளவு சாதாரணத்தை விட ${m[2]}% அதிகம். மீன் கெட்டுப்போகலாம். மீனைச் சரிபார்க்கவும்.`]
+,[/^Screens open now: (\d+)$/,m=>`இப்போது திறந்துள்ள திரைகள்: ${m[1]}`]
 ];
 function trText(s){
   if(TA[s]!==undefined)return TA[s];
@@ -551,8 +572,8 @@ async function start(name,role){$("login").hidden=true;$("app").hidden=false;$("
   for(const r of ROOMS){const rows=await(await api("/api/readings?room="+r+"&limit=60")).json();rows.forEach(x=>push(r,x.temperature,x.humidity,x.time));
     if(rows.length)R[r].last=new Date(rows[rows.length-1].time+"Z").getTime()}
   (await(await api("/api/alerts")).json()).reverse().forEach(a=>alertRow(a,false));
-  drawChart();paint();loadBatches();connect();setInterval(paint,2000);setInterval(()=>loadBatches(),60000);
-  ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("tbtn").hidden=!isAdmin;$("bkbox").hidden=!isAdmin;loadTg();$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
+  drawChart();paint();loadBatches();connect();setInterval(paint,2000);setInterval(()=>{if(!document.hidden)loadBatches()},60000);
+  ["warn_temp","crit_temp","max_hum","min_hum"].forEach(k=>$("lim_"+k).disabled=!isAdmin);$("lsave").hidden=!isAdmin;$("tbtn").hidden=!isAdmin;$("bkbox").hidden=!isAdmin;loadTg();loadSwitches();$("adminbox").hidden=!isAdmin;if(isAdmin)loadUsers();
   $("navacc").hidden=!isAdmin;go(location.hash.slice(1)||"dashboard");
   const qb=new URLSearchParams(location.search).get("batch");if(qb){go("batches");openBatch(qb)}}
 (async()=>{if(!getT())return showLogin();try{const m=await(await api("/api/auth/me")).json();start(m.username,m.role)}catch(e){}})();

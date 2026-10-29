@@ -35,8 +35,28 @@ from ai.freshness.predict import predict_freshness  # noqa: E402
 Base.metadata.create_all(bind=engine)
 
 
+TG_MODES = {0: "off", 1: "viewing", 2: "always"}
+SWITCH = {"tg_mode": 1, "sim_on": True}   # Telegram: 0 off, 1 only while a screen is open, 2 always
+
+
+def load_switches():
+    db = SessionLocal()
+    try:
+        Setting = getattr(models, "Setting", None)
+        if Setting is not None:
+            for key in ("tg_mode", "sim_on"):
+                row = db.get(Setting, key)
+                if row is not None:
+                    SWITCH[key] = int(row.value) if key == "tg_mode" else bool(row.value)
+    except Exception as e:
+        print("switch error:", repr(e))
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(app):
+    load_switches()
     # SIMULATE=1 makes the server create its own fake sensor data (used in the cloud demo)
     task = asyncio.create_task(simulate()) if os.getenv("SIMULATE") == "1" else None
     yield
@@ -199,7 +219,9 @@ def _tg_send(text: str):
 
 
 async def notify_telegram(room: str, level: str, text: str):
-    if not telegram_ready() or level not in TG_LEVELS:
+    if not telegram_ready() or level not in TG_LEVELS or SWITCH["tg_mode"] == 0:
+        return
+    if SWITCH["tg_mode"] == 1 and not hub.clients:      # "only while the website is open"
         return
     now = _time.time()
     if now - _tg_last.get(room, 0) < TG_COOLDOWN:      # do not flood the phone
@@ -310,6 +332,9 @@ async def simulate():
     step = 0
     while True:
         step += 1
+        if not SWITCH["sim_on"]:
+            await asyncio.sleep(5)       # pretend sensors are switched off
+            continue
         for name, cfg in SIM_ROOMS.items():
             if name not in SIM_ACTIVE:
                 continue            # this room has a real sensor
@@ -638,6 +663,47 @@ def report_pdf(db: Session = Depends(get_db), _user=Depends(auth.get_current_use
             "batch_total": db.query(models.Batch).count()}
     return Response(build_pdf(data), media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="KARE_ColdCare_report.pdf"'})
+
+
+class SwitchIn(BaseModel):
+    tg_mode: Optional[str] = None      # "off", "viewing" or "always"
+    sim_on: Optional[bool] = None
+
+
+def switch_state():
+    return {"tg_mode": TG_MODES[SWITCH["tg_mode"]], "sim_on": SWITCH["sim_on"],
+            "telegram_ready": telegram_ready(), "simulate_env": os.getenv("SIMULATE") == "1",
+            "viewers": len(hub.clients)}
+
+
+@app.get("/api/switches")
+def read_switches(_user=Depends(auth.get_current_user)):
+    return switch_state()
+
+
+@app.put("/api/switches")
+def save_switches(data: SwitchIn, db: Session = Depends(get_db), _admin=Depends(require_admin)):
+    """Admin only: when Telegram messages are sent, and the pretend sensors on or off."""
+    changes = {}
+    if data.tg_mode is not None:
+        modes = {v: k for k, v in TG_MODES.items()}
+        if data.tg_mode not in modes:
+            raise HTTPException(400, "Unknown Telegram mode.")
+        SWITCH["tg_mode"] = modes[data.tg_mode]
+        changes["tg_mode"] = float(modes[data.tg_mode])
+    if data.sim_on is not None:
+        SWITCH["sim_on"] = bool(data.sim_on)
+        changes["sim_on"] = 1.0 if data.sim_on else 0.0
+    Setting = getattr(models, "Setting", None)
+    if Setting is not None:
+        for key, value in changes.items():
+            row = db.get(Setting, key)
+            if row:
+                row.value = value
+            else:
+                db.add(Setting(key=key, value=value))
+        db.commit()
+    return switch_state()
 
 
 @app.get("/api/telegram/status")
